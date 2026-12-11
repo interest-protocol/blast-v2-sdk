@@ -67,13 +67,13 @@ export const CANONICAL_MAINNET_MANIFEST: BlastDeploymentInput = {
     },
     cetusClmm: {
       packageId:
-        "0x260693ec785a6e6c9d81d58c7d2ff72f1288ae0fa6a9725abe05a6478b11f084",
+        "0x276cc3060ce52f746c711627dcc72fb859d75f0f31f6a0ed4cfe0ff32c7fdacd",
       originalPackageId:
         "0x1eabed72c53feb3805120a081dc15963c204dc8d091542592abaf7a35689b2fb",
     },
     cetusLpBurn: {
       packageId:
-        "0xc4aabc874f5060d3147d8f74c14e3a8a1f9f8d92edea138a51635395ed167cd9",
+        "0x5d11002c47e21c1ec44f2311f7970e96f8bf274ddf644fd115fe45723b52f142",
       originalPackageId:
         "0x12d73de9a6bc3cb658ec9dc0fe7de2662be1cea5c76c092fcc3606048cdbac27",
     },
