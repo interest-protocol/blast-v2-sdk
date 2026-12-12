@@ -41,10 +41,10 @@ export type SdkRelease = Readonly<{
   commit: string | null;
 }>;
 
-/** The coordinated 0.3.0 package build uses Sui SDK v3. */
+/** The coordinated 0.3.1 package build uses Sui SDK v3. */
 export const SDK_RELEASE: SdkRelease = Object.freeze({
   name: "@interest-protocol/blast-sdk",
-  version: "0.3.0",
+  version: "0.3.1",
   published: true,
-  commit: "77a2fe5aea0439929b8f2b6c10f77d9d909db16c",
+  commit: "4fd50eb21089eaa9bdf6ffe7fcde64476317f33e",
 });

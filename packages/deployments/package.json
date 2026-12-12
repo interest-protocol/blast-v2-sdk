@@ -1,6 +1,6 @@
 {
   "name": "@interest-protocol/blast-deployments-sdk",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Blast deployments SDK",
   "type": "module",
   "repository": {
@@ -67,7 +67,7 @@
   "dependencies": {
     "@interest-protocol/blast-admin-sdk": "0.3.0",
     "@interest-protocol/blast-core": "0.3.0",
-    "@interest-protocol/blast-launchpad-sdk": "0.3.0",
+    "@interest-protocol/blast-launchpad-sdk": "0.3.1",
     "@interest-protocol/blast-migrators-sdk": "0.3.0",
     "@interest-protocol/blast-partners-sdk": "0.3.0",
     "@interest-protocol/blast-presale-sdk": "0.3.0",

@@ -581,9 +581,9 @@ test("never lets a non-production or fixture identity sign in production", () =>
 test("production requires a coordinated SDK release and matching runtime", () => {
   assert.equal(BLAST_DEPLOYMENTS.mainnet?.environment, "production");
   assert.equal(SDK_RELEASE.name, "@interest-protocol/blast-sdk");
-  assert.equal(SDK_RELEASE.version, "0.3.0");
+  assert.equal(SDK_RELEASE.version, "0.3.1");
   assert.equal(SDK_RELEASE.published, true);
-  assert.equal(SDK_RELEASE.commit, "77a2fe5aea0439929b8f2b6c10f77d9d909db16c");
+  assert.equal(SDK_RELEASE.commit, "4fd50eb21089eaa9bdf6ffe7fcde64476317f33e");
   assert.deepEqual(BLAST_DEPLOYMENTS.mainnet?.sdk, {
     version: SDK_RELEASE.version,
     commit: SDK_RELEASE.commit,
@@ -596,7 +596,7 @@ test("production requires a coordinated SDK release and matching runtime", () =>
   );
   assert.equal(SDK_RELEASE.name, packageJson.name);
   assert.equal(SDK_RELEASE.version, packageJson.version);
-  assert.equal(packageJson.version, "0.3.0");
+  assert.equal(packageJson.version, "0.3.1");
 
   const production = productionManifest();
   const runtime = runtimeFor(production);

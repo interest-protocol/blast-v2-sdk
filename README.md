@@ -25,6 +25,10 @@ npm install @interest-protocol/blast-sdk@0.3.0 @mysten/sui@^3 @mysten/move-bytec
 Version `0.3.0` keeps the deployed contract ABI and deployment fingerprint from
 `0.2.1`.
 
+The `0.3.1` release candidate updates Cetus package references and Launch
+reserve accounting for indexers. Its mainnet manifest still identifies the
+active Blast v1 packages.
+
 ## Packages
 
 Move dependency edges point inward only, and the workspace mirrors them. The

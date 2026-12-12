@@ -251,8 +251,8 @@ export const CANONICAL_MAINNET_MANIFEST: BlastDeploymentInput = {
     },
   },
   sdk: {
-    version: "0.3.0",
-    commit: "77a2fe5aea0439929b8f2b6c10f77d9d909db16c",
+    version: "0.3.1",
+    commit: "4fd50eb21089eaa9bdf6ffe7fcde64476317f33e",
   },
   evidence: [
     {
