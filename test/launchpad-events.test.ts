@@ -200,10 +200,10 @@ test("replays lifecycle, reserves, and fees from ordered events", () => {
       "Migrated",
       {
         launch_id: "0xc",
-        meme_amount: 200n,
+        meme_amount: 200_000_000n,
         quote_amount: 180n,
-        disposed_meme: 612n,
-        total_supply_after: 388n,
+        disposed_meme: 600_000_012n,
+        total_supply_after: 399_999_988n,
       },
       10,
     ),
@@ -262,10 +262,10 @@ test("replays lifecycle, reserves, and fees from ordered events", () => {
       "Migrated",
       {
         launch_id: "0xc",
-        meme_amount: 200n,
+        meme_amount: 200_000_000n,
         quote_amount: 180n,
         disposed_meme: 12n,
-        total_supply_after: 1_000_000_000n,
+        total_supply_after: 999_999_988n,
       },
       10,
     ),
@@ -316,10 +316,10 @@ test("replays lifecycle, reserves, and fees from ordered events", () => {
   assert.equal(launch.protocolQuoteFees, 0n);
   assert.equal(launch.protocolSuiFees, 0n);
   assert.deepEqual(launch.migration, {
-    meme: 200n,
+    meme: 200_000_000n,
     quote: 180n,
-    disposedMeme: 612n,
-    totalSupplyAfter: 388n,
+    disposedMeme: 600_000_012n,
+    totalSupplyAfter: 399_999_988n,
   });
 });
 
