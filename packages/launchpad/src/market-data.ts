@@ -85,9 +85,9 @@ export type LiveSupplyChange =
   /** `Sold.pending_burn`: the sell's delta joins the pending burn. */
   | { kind: "sell_burn"; pendingBurnDelta: bigint }
   /**
-   * `Migrated`: the pending burn and the unsold reserve are disposed. A fixed
-   * supply sends them to `0x0`; a burn-only supply burns them, and
-   * `total_supply_after` is the currency supply afterward.
+   * `Migrated` reports the amount actually disposed. Launch v2 disposes of
+   * pending sell-burn. Launch v1 also disposed of its unsold reserve.
+   * Fixed supply sends the disposal to `0x0`. Burn-only supply burns it.
    */
   | {
       kind: "migration";

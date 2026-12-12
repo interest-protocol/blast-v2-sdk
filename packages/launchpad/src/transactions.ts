@@ -595,7 +595,7 @@ export class LaunchpadCalls {
 
   /**
    * `launch::migrate`: pays the plan's recipients, accrues Blast's migration
-   * fee, disposes of the unsold Meme, and returns the `Migration<Meme, Quote>`
+   * fee, settles the pending sell-burn, and returns the `Migration<Meme, Quote>`
    * the launch's venue must redeem in the same PTB (`MigratorCalls.migrate*`).
    */
   migrate(options: LaunchInput & { currency: SharedObjectIdentity }) {
