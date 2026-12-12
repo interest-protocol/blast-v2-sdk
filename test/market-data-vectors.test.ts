@@ -283,6 +283,18 @@ test("runs every progress vector case", () => {
   }
 });
 
+test("fixed supply without sell-burn stays at one billion through graduation", () => {
+  const opening = applyLiveSupplyChange(null, { kind: "intake", decimals: 9 });
+  const graduated = applyLiveSupplyChange(opening, {
+    kind: "migration",
+    supplyMode: "fixed",
+    disposedMeme: 0n,
+    totalSupplyAfter: opening.currencySupply,
+  });
+  assert.equal(liveSupply(graduated), 1_000_000_000_000_000_000n);
+  assert.equal(graduated.balance0x0, 0n);
+});
+
 test("rejects live-supply transitions a launch cannot produce", () => {
   const state = {
     currencySupply: 1_000n,
