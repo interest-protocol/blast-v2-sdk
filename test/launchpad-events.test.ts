@@ -254,7 +254,29 @@ test("replays lifecycle, reserves, and fees from ordered events", () => {
   assert.equal(paid?.lifecycle, "Migrated");
   assert.equal(paid?.allocatedMeme, 250_000_000n);
   assert.equal(paid?.realQuoteReserve, 190n);
-  const accrued = states[9]?.launches[launchId];
+  const beforeMigration = states[9];
+  assert.ok(beforeMigration);
+  const retained = reduceLaunchpadEvent(
+    beforeMigration,
+    decoded(
+      "Migrated",
+      {
+        launch_id: "0xc",
+        meme_amount: 200n,
+        quote_amount: 180n,
+        disposed_meme: 12n,
+        total_supply_after: 1_000_000_000n,
+      },
+      10,
+    ),
+  ).launches[launchId];
+  assert.equal(retained?.lifecycle, "Migrated");
+  assert.equal(retained?.memeReserve, 600_000_000n);
+  assert.equal(retained?.pendingBurn, 0n);
+  assert.equal(retained?.realQuoteReserve, 0n);
+  assert.equal(states[10]?.launches[launchId]?.memeReserve, 0n);
+
+  const accrued = beforeMigration.launches[launchId];
   assert.equal(accrued?.allocatedMeme, 200_000_000n);
   assert.equal(accrued?.realQuoteReserve, 180n);
   assert.equal(accrued?.protocolMemeFees, 50_000_011n);

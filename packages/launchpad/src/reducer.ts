@@ -441,7 +441,9 @@ export function reduceLaunchpadEvent(
       return updateLaunch(next, payload.launch_id, (launch) => ({
         ...launch,
         lifecycle: "Migrated",
-        memeReserve: 0n,
+        // An older migration disposed of the unsold reserve with the sell-burn.
+        memeReserve:
+          payload.disposed_meme === launch.pendingBurn ? launch.memeReserve : 0n,
         realQuoteReserve: 0n,
         pendingBurn: 0n,
         allocatedMeme: 0n,
