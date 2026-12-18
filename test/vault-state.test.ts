@@ -152,13 +152,16 @@ test("vaultId derives the Move vault ID from the registry, witness and sale", ()
 });
 
 test("decodes a published Round, then the same Round paid and settled", () => {
+  // The fixture's round is one vault version 1 published: it has no dynamic field.
   const published = decodeRoundObject(
     object(fixture.roundId, roundType, fixture.objects.roundPublished),
     deployment,
+    [],
   );
   const settled = decodeRoundObject(
     object(fixture.roundId, roundType, fixture.objects.roundSettled),
     deployment,
+    [],
   );
   const common = {
     objectId: fixture.roundId,
@@ -180,8 +183,26 @@ test("decodes a published Round, then the same Round paid and settled", () => {
       meme: 100_000n,
       quote: 200_000n,
       gasReserve: 20_000n,
+      sumTree: false,
     },
   );
+  // A round the version 2 bytecode published carries `SumTreeKey`, a type the
+  // upgrade introduced: its address is the upgraded package, not the original.
+  for (const [type, sumTree] of [
+    [`${deployment.packageId}::holder_rewards::SumTreeKey`, true],
+    [`${fixture.vaultOriginalPackageId}::holder_rewards::SumTreeKey`, true],
+    [`${deployment.packageId}::vault::ProvenRootKey`, false],
+    [`${deployment.packageId}::holder_rewards::SumTreeKey<u8>`, false],
+  ] as const)
+    assert.equal(
+      decodeRoundObject(
+        object(fixture.roundId, roundType, fixture.objects.roundPublished),
+        deployment,
+        [{ name: { type } }],
+      ).sumTree,
+      sumTree,
+      type,
+    );
   assert.equal(published.root.length, 64);
   assert.deepEqual(
     { ...settled, root: published.root },
@@ -192,6 +213,7 @@ test("decodes a published Round, then the same Round paid and settled", () => {
       meme: 0n,
       quote: 0n,
       gasReserve: null,
+      sumTree: false,
     },
   );
   assert.equal(rewardIsClaimed(published.claimedBitmap, 0), false);
@@ -272,6 +294,7 @@ test("decoders reject another package's type and a mismatched UID", () => {
       decodeRoundObject(
         object(fixture.roundId, vaultType, fixture.objects.roundPublished),
         deployment,
+        [],
       ),
     /is not a vault Round/,
   );
@@ -351,6 +374,7 @@ test("readers fetch shared objects and the vault's position fields", async () =>
     [fixture.roundId]: { type: roundType, hex: fixture.objects.roundSettled },
     [fixture.registryId]: { type: registryType, hex: fixture.objects.registry },
   };
+  let sumTreeRound = false;
   const client = {
     core: {
       getObject: async ({ objectId }: { objectId: string }) => {
@@ -366,11 +390,25 @@ test("readers fetch shared objects and the vault's position fields", async () =>
         };
       },
       listDynamicFields: async ({ parentId }: { parentId: string }) => {
+        const plain = (type: string) => ({
+          $kind: "DynamicField",
+          name: { type, bcs: new Uint8Array([0]) },
+        });
+        if (parentId === fixture.roundId)
+          return {
+            hasNextPage: false,
+            cursor: null,
+            dynamicFields: sumTreeRound
+              ? [plain(`${deployment.packageId}::holder_rewards::SumTreeKey`)]
+              : [],
+          };
         assert.equal(parentId, fixture.vaultId);
         return {
           hasNextPage: false,
           cursor: null,
           dynamicFields: [
+            // The root `schedule_proven_round` records until publication is not a position.
+            plain(`${deployment.packageId}::vault::ProvenRootKey`),
             {
               $kind: "DynamicObject",
               name: {
@@ -388,9 +426,13 @@ test("readers fetch shared objects and the vault's position fields", async () =>
   assert.equal(vault.venue, fixture.venue);
   assert.equal(vault.positionId, id("0xa1"));
   assert.equal(vault.initialSharedVersion, "7");
+  const plainRound = await getRound(client, fixture.roundId, deployment);
+  assert.equal(plainRound.gasReserve, null);
+  assert.equal(plainRound.sumTree, false);
+  sumTreeRound = true;
   assert.equal(
-    (await getRound(client, fixture.roundId, deployment)).gasReserve,
-    null,
+    (await getRound(client, fixture.roundId, deployment)).sumTree,
+    true,
   );
   assert.deepEqual((await getVaultRegistry(client, deployment)).witnesses, [
     fixture.venue,

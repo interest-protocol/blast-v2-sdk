@@ -1,3 +1,4 @@
+import type { PackageVersionState } from "@interest-protocol/blast-admin-sdk/state";
 import type {
   ClientWithCoreApi,
   SuiClientRegistration,
@@ -8,7 +9,12 @@ import type {
   VaultRegistryState,
   VaultState,
 } from "./state.ts";
-import { getRound, getVault, getVaultRegistry } from "./state.ts";
+import {
+  getRound,
+  getVault,
+  getVaultPackageVersion,
+  getVaultRegistry,
+} from "./state.ts";
 import type { VaultCalls, VaultDeployment } from "./transactions.ts";
 import { VaultTransactions } from "./transactions.ts";
 
@@ -30,6 +36,11 @@ export class VaultClient {
 
   async getRound(objectId: string): Promise<RoundState> {
     return getRound(this.#client, objectId, this.call.deployment);
+  }
+
+  /** The package's live version and pause bits; the version decides how a round is scheduled. */
+  async getPackageVersion(): Promise<PackageVersionState> {
+    return getVaultPackageVersion(this.#client, this.call.deployment);
   }
 
   /** The admitted venue and package witnesses. */

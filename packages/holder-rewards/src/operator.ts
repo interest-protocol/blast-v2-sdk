@@ -1,12 +1,15 @@
 import type {
   RewardManifest,
+  RewardManifestVersion,
   RewardProof,
 } from "@interest-protocol/blast-core/rewards/allocations";
 import {
   allocateHolderRewards,
   buildRewardManifest,
   rewardAddress,
+  rewardManifestVersion,
   validateRewardManifest,
+  verifyRewardProof,
 } from "@interest-protocol/blast-core/rewards/allocations";
 import {
   coinPackageCreationCheckpoint,
@@ -33,6 +36,7 @@ import type {
 import {
   decodeVaultObject,
   getRound,
+  getVaultPackageVersion,
 } from "@interest-protocol/blast-vault-sdk/state";
 import type { VaultDeployment } from "@interest-protocol/blast-vault-sdk/transactions";
 import { VaultTransactions } from "@interest-protocol/blast-vault-sdk/transactions";
@@ -113,15 +117,26 @@ export type HolderRewardsRelay = {
 
 /** Holder-rewards keeper over a caller-supplied store. Every command holds the store lock. */
 export type HolderRewardsOperator = {
-  /** The vault's reward balances, round cursor, and sale. */
+  /**
+   * The vault's reward balances, round cursor, and sale, with the vault
+   * package's live version and the manifest version it schedules.
+   */
   inspect(): Promise<Record<string, unknown>>;
   /** Replays finalized checkpoints through `until` into the stored ledger. */
   index(until: bigint): Promise<void>;
-  /** Freezes the indexed interval into the pending manifest and its accounting. */
+  /**
+   * Freezes the indexed interval into the pending manifest and its
+   * accounting, in the version the vault package's live version schedules:
+   * 2 (plain Merkle) on version 1, 3 (Merkle-sum) from version 2. A pending
+   * manifest of the other version whose round is not published is replaced:
+   * the vault was upgraded since, and can no longer schedule it.
+   */
   prepare(): Promise<RewardManifest>;
   /**
    * Unsigned next step for `manifest`, or the pending manifest when omitted:
-   * its publication once it is the vault's scheduled round, else its schedule.
+   * its publication once it is the vault's scheduled round, else its schedule
+   * (`schedule_proven_round` with the last leaf's proof for version 3).
+   * Rejects a manifest of a version the live vault package does not schedule.
    */
   publishTransaction(manifest?: RewardManifest): Promise<Transaction>;
   /** After `roundId` confirms, closes its interval and clears the pending manifest. */
@@ -150,6 +165,10 @@ type OperatorContext = {
   vault: VaultState;
   transactions: VaultTransactions;
   checkpointHeight: bigint | undefined;
+  /** The vault package's live version: `PackageVersion<BLAST_VAULT_PACKAGE>.version`. */
+  packageVersion: bigint;
+  /** The manifest version that package version schedules. */
+  manifestVersion: RewardManifestVersion;
 };
 
 export function holderRewardsOperator(
@@ -162,7 +181,7 @@ export function holderRewardsOperator(
       action(await openContext(client, config, store)),
     );
   return {
-    inspect: () => run(async ({ vault }) => inspectVault(vault)),
+    inspect: () => run(async (context) => inspectVault(context)),
     index: (until) => run((context) => indexHolders(context, until)),
     prepare: () => run(prepareRound),
     publishTransaction: (manifest) =>
@@ -184,6 +203,10 @@ async function openContext(
   if (info.chainId !== config.chainId)
     throw new Error("RPC chain does not match configured genesis chainId");
   const transactions = new VaultTransactions(config.vault);
+  const { version } = await getVaultPackageVersion(
+    client,
+    transactions.call.deployment,
+  );
   return {
     client,
     config,
@@ -191,6 +214,8 @@ async function openContext(
     vault: await readVault(client, transactions, config.vaultId),
     transactions,
     checkpointHeight: info.checkpointHeight,
+    packageVersion: version,
+    manifestVersion: rewardManifestVersion(version),
   };
 }
 
@@ -236,7 +261,8 @@ async function readState(context: OperatorContext): Promise<OperatorState> {
   assertState(state, context.config, context.vault);
   return state;
 }
-function inspectVault(vault: VaultState): Record<string, unknown> {
+function inspectVault(context: OperatorContext): Record<string, unknown> {
+  const { vault } = context;
   return {
     vaultId: vault.objectId,
     memeType: vault.memeType,
@@ -248,6 +274,8 @@ function inspectVault(vault: VaultState): Record<string, unknown> {
     rewardsQuote: vault.rewardsQuote,
     nextRound: vault.nextRound,
     lastCheckpoint: vault.lastCheckpoint,
+    packageVersion: context.packageVersion,
+    manifestVersion: context.manifestVersion,
   };
 }
 
@@ -258,7 +286,7 @@ async function indexHolders(
   const { store, client, config, vault, checkpointHeight } = context;
   if (await store.read("pending"))
     throw new Error(
-      "a prepared round is pending; confirm and advance before indexing further",
+      "a prepared round is pending; confirm and advance it, or prepare again if the vault upgraded, before indexing further",
     );
   let state =
     ((await store.read("state")) as OperatorState | undefined) ??
@@ -295,8 +323,10 @@ async function indexHolders(
 
 async function prepareRound(context: OperatorContext): Promise<RewardManifest> {
   const { store, config, vault } = context;
-  if (await store.read("pending"))
+  const pending = (await store.read("pending")) as RewardManifest | undefined;
+  if (pending && !isSuperseded(context, pending))
     throw new Error("a prepared round already exists");
+  if (pending) await keepSuperseded(store, pending);
   const state = await readState(context);
   const start = BigInt(state.ledger.startCheckpoint);
   const end = BigInt(state.ledger.nextCheckpoint) - 1n;
@@ -328,6 +358,7 @@ async function prepareRound(context: OperatorContext): Promise<RewardManifest> {
       "no payable holder allocations; keep indexing and accumulate funds",
     );
   const manifest = buildRewardManifest({
+    version: context.manifestVersion,
     vaultId: vault.objectId,
     number: vault.nextRound,
     startCheckpoint: start,
@@ -359,6 +390,11 @@ async function publishRound(
   const manifest = validateRewardManifest(
     await readManifest(context, supplied),
   );
+  // Vault version 2 rejects a plain root. Vault version 1 would take a sum-tree root unchecked and pay no claim.
+  if (manifest.version !== context.manifestVersion)
+    throw new Error(
+      `manifest version ${manifest.version} cannot be scheduled: vault package version ${context.packageVersion} takes manifest version ${context.manifestVersion}; prepare the round again`,
+    );
   const target = {
     memeType: vault.memeType,
     quoteType: vault.quoteType,
@@ -381,12 +417,72 @@ async function publishRound(
     ...roundTerms(config),
   };
   // A scheduled round waits the vault's round notice; at zero it publishes in the same PTB.
+  const publishesNow = vault.roundDelayMs === 0n;
+  if (manifest.version === 2)
+    return withSender(
+      publishesNow
+        ? transactions.scheduleAndPublishRound(round)
+        : transactions.scheduleRound(round),
+      config,
+    );
+  const proven = { ...round, lastLeaf: lastRewardLeaf(manifest) };
   return withSender(
-    vault.roundDelayMs === 0n
-      ? transactions.scheduleAndPublishRound(round)
-      : transactions.scheduleRound(round),
+    publishesNow
+      ? transactions.scheduleAndPublishProvenRound(proven)
+      : transactions.scheduleProvenRound(proven),
     config,
   );
+}
+
+/**
+ * The leaf `schedule_proven_round` opens: the manifest's last, at index
+ * `leafCount - 1`, with its 48-byte proof entries. Checked here as the
+ * contract checks it: it must open to the manifest's leaf count and totals.
+ */
+function lastRewardLeaf(manifest: RewardManifest) {
+  const last = manifest.allocations.at(-1);
+  if (!last || !verifyRewardProof(manifest, last))
+    throw new Error("the last leaf does not prove the manifest's totals");
+  return {
+    beneficiary: last.beneficiary,
+    memeAmount: BigInt(last.memeAmount),
+    quoteAmount: BigInt(last.quoteAmount),
+    proof: last.proof.map((entry) => fromHex(entry)),
+  };
+}
+
+/**
+ * True when the vault can no longer schedule the pending manifest: it is of
+ * another version than the live vault package takes, and its round is still
+ * the vault's next, so it was never published. A published round must be
+ * advanced, never replaced.
+ */
+function isSuperseded(
+  context: OperatorContext,
+  pending: RewardManifest,
+): boolean {
+  return (
+    pending.vaultId === context.vault.objectId &&
+    pending.version !== context.manifestVersion &&
+    BigInt(pending.number) === context.vault.nextRound
+  );
+}
+
+/**
+ * Keeps the manifest and accounting a new `prepare` replaces, under
+ * `rounds/N/superseded-vV/`. Relaying a round needs its manifest, and a stale
+ * vault read could make a published round look unpublished.
+ */
+async function keepSuperseded(
+  store: HolderRewardsStore,
+  pending: RewardManifest,
+): Promise<void> {
+  const round = `rounds/${pending.number}`;
+  const kept = `${round}/superseded-v${pending.version}`;
+  await write(store, `${kept}/manifest`, pending);
+  const accounting = await store.read(`${round}/accounting`);
+  if (accounting !== undefined)
+    await write(store, `${kept}/accounting`, accounting);
 }
 
 async function advanceRound(
@@ -542,12 +638,17 @@ function roundTerms(config: HolderRewardsOperatorConfig) {
   };
 }
 
-/** True when `manifest` is the round already waiting in the vault's publication slot. */
+/**
+ * True when `manifest` is the round already waiting in the vault's publication
+ * slot. The manifest digest covers the allocations but not their tree, so the
+ * root is compared too.
+ */
 function isScheduled(vault: VaultState, manifest: RewardManifest): boolean {
   const change = vault.pendingRoundPublication?.value;
   return (
     change?.kind === "Action" &&
-    change.action.manifest_digest === manifest.manifestDigest
+    change.action.manifest_digest === manifest.manifestDigest &&
+    change.action.root === manifest.root
   );
 }
 

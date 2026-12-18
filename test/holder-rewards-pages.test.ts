@@ -19,8 +19,15 @@ import { normalizeSuiAddress } from "@mysten/sui/utils";
 
 const address = (index: number) =>
   normalizeSuiAddress(`0x${(index + 1).toString(16)}`);
+const terms = {
+  vaultId: normalizeSuiAddress("0xd"),
+  number: 2n,
+  startCheckpoint: 21n,
+  endCheckpoint: 30n,
+};
 const options: Omit<Parameters<typeof buildRewardManifest>[0], "allocations"> =
   {
+    version: 3,
     vaultId: normalizeSuiAddress("0xd"),
     number: 2n,
     startCheckpoint: 21n,
@@ -148,43 +155,27 @@ test("allocation pages use one global denominator and preserve zero-atom qualifi
   );
 });
 
-test("paged BCS, roots and proofs match monolithic bytes across odd leaves, pages and interrupted resume", async () => {
-  for (const count of [1, 3, 7, 128, 129]) {
-    const rows = allocations(count);
-    const expected = buildRewardManifest({
-      ...options,
-      allocations: rows,
-    });
-    const { allocations: expectedProofs, ...expectedHeader } = expected;
-    for (const pageSize of [1, 3, 32]) {
-      const fixture = pageStore(async (offset, size) =>
-        rows.slice(offset, offset + size),
-      );
-      const write = fixture.store.writeHashes;
-      let crashed = false;
-      fixture.store.writeHashes = async (...args) => {
-        await write(...args);
-        if (!crashed) {
-          crashed = true;
-          throw new Error("injected crash after durable page");
-        }
-      };
-      await assert.rejects(
-        buildRewardManifestPages(
-          { ...options, leafCount: count, pageSize },
-          fixture.store,
-        ),
-        /injected crash/,
-      );
-      fixture.store.writeHashes = write;
-      if (count === 129 && pageSize === 32) {
-        const writeProofs = fixture.store.writeProofs;
-        let proofCrash = false;
-        fixture.store.writeProofs = async (...args) => {
-          await writeProofs(...args);
-          if (!proofCrash) {
-            proofCrash = true;
-            throw new Error("injected crash after durable proof");
+for (const version of [2, 3] as const)
+  test(`paged v${version} BCS, roots and proofs match monolithic bytes across odd leaves, pages and interrupted resume`, async () => {
+    const options = { ...terms, version };
+    for (const count of [1, 3, 7, 128, 129]) {
+      const rows = allocations(count);
+      const expected = buildRewardManifest({
+        ...options,
+        allocations: rows,
+      });
+      const { allocations: expectedProofs, ...expectedHeader } = expected;
+      for (const pageSize of [1, 3, 32]) {
+        const fixture = pageStore(async (offset, size) =>
+          rows.slice(offset, offset + size),
+        );
+        const write = fixture.store.writeHashes;
+        let crashed = false;
+        fixture.store.writeHashes = async (...args) => {
+          await write(...args);
+          if (!crashed) {
+            crashed = true;
+            throw new Error("injected crash after durable page");
           }
         };
         await assert.rejects(
@@ -192,30 +183,61 @@ test("paged BCS, roots and proofs match monolithic bytes across odd leaves, page
             { ...options, leafCount: count, pageSize },
             fixture.store,
           ),
-          /durable proof/,
+          /injected crash/,
         );
-        fixture.store.writeProofs = writeProofs;
+        fixture.store.writeHashes = write;
+        if (count === 129 && pageSize === 32) {
+          const writeProofs = fixture.store.writeProofs;
+          let proofCrash = false;
+          fixture.store.writeProofs = async (...args) => {
+            await writeProofs(...args);
+            if (!proofCrash) {
+              proofCrash = true;
+              throw new Error("injected crash after durable proof");
+            }
+          };
+          await assert.rejects(
+            buildRewardManifestPages(
+              { ...options, leafCount: count, pageSize },
+              fixture.store,
+            ),
+            /durable proof/,
+          );
+          fixture.store.writeProofs = writeProofs;
+        }
+        const actual = await buildRewardManifestPages(
+          { ...options, leafCount: count, pageSize },
+          fixture.store,
+        );
+        assert.deepEqual(actual, {
+          ...expectedHeader,
+          leafCount: count,
+        });
+        assert.deepEqual([...fixture.proofs.values()], expectedProofs);
+        assert.ok(fixture.stats.allocations <= pageSize);
+        assert.ok(fixture.stats.hashes <= 2 * pageSize);
+        assert.ok(fixture.stats.proofs <= pageSize);
+        assert.equal(validateRewardManifestSummary(actual), actual);
+        assert.equal(
+          verifyRewardSummaryProof(actual, itemAt(expectedProofs, 0)),
+          true,
+        );
+        // The last leaf is the one `schedule_proven_round` opens.
+        assert.equal(
+          verifyRewardSummaryProof(actual, itemAt(expectedProofs, count - 1)),
+          true,
+        );
+        assert.equal(
+          verifyRewardSummaryProof(
+            { ...actual, version: version === 2 ? 3 : 2 },
+            itemAt(expectedProofs, 0),
+          ),
+          false,
+          "a proof verifies only under its own version",
+        );
       }
-      const actual = await buildRewardManifestPages(
-        { ...options, leafCount: count, pageSize },
-        fixture.store,
-      );
-      assert.deepEqual(actual, {
-        ...expectedHeader,
-        leafCount: count,
-      });
-      assert.deepEqual([...fixture.proofs.values()], expectedProofs);
-      assert.ok(fixture.stats.allocations <= pageSize);
-      assert.ok(fixture.stats.hashes <= 2 * pageSize);
-      assert.ok(fixture.stats.proofs <= pageSize);
-      assert.equal(validateRewardManifestSummary(actual), actual);
-      assert.equal(
-        verifyRewardSummaryProof(actual, itemAt(expectedProofs, 0)),
-        true,
-      );
     }
-  }
-});
+  });
 
 test("unfinished, changed or corrupted pages never produce a publishable summary", async () => {
   const rows = allocations(3);
@@ -282,7 +304,7 @@ test("unfinished, changed or corrupted pages never produce a publishable summary
     writeHashes(
       level,
       offset,
-      hashes.map(() => "00".repeat(32)),
+      hashes.map(() => "00".repeat(48)),
     );
   await assert.rejects(
     buildRewardManifestPages(bounded, corruptHashes.store),

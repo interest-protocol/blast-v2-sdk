@@ -1,3 +1,5 @@
+import type { PackageVersionState } from "@interest-protocol/blast-admin-sdk/state";
+import { getPackageVersion } from "@interest-protocol/blast-admin-sdk/state";
 import type {
   Deadline,
   DelayedChange,
@@ -315,7 +317,12 @@ export async function getVault(
     limit: 50,
   });
   if (hasNextPage) throw new TypeError("vault has unexpected dynamic fields");
-  return { ...state, ...decodeVaultPositions(dynamicFields, vault) };
+  // Positions are dynamic object fields. A plain field, such as the proven
+  // root `schedule_proven_round` leaves until publication, is not one.
+  const positions = dynamicFields.filter(
+    (field) => field.$kind === "DynamicObject",
+  );
+  return { ...state, ...decodeVaultPositions(positions, vault) };
 }
 
 /**
@@ -337,11 +344,23 @@ export type RoundState = SharedObjectIdentity & {
   treasury: string;
   /** Null once settled, or when the round funded no reserve. */
   gasReserve: bigint | null;
+  /**
+   * Whether `root` commits a Merkle-sum tree (the round carries a
+   * `holder_rewards::SumTreeKey` field): claims then verify manifest version 3
+   * leaves with 48-byte proof entries. A round vault version 1 published has
+   * no such field and keeps verifying version 2 leaves with 32-byte siblings.
+   */
+  sumTree: boolean;
 };
 
+/**
+ * Decodes a round from its object and its dynamic fields
+ * (`listDynamicFields` of the round), which alone say which tree it commits.
+ */
 export function decodeRoundObject(
   object: VaultObject,
   vault: Pick<VaultDeployment, "originalPackageId">,
+  fields: readonly { name: { type: string } }[],
 ): RoundState {
   const [memeType, quoteType] = typeArguments(
     object,
@@ -377,18 +396,57 @@ export function decodeRoundObject(
     quote: parsed.quote,
     treasury: parsed.treasury,
     gasReserve: parsed.gas_reserve,
+    sumTree: fields.some((field) => isSumTreeKey(field.name.type)),
   };
 }
 
+/**
+ * Whether a round's dynamic field name is `holder_rewards::SumTreeKey`. Its
+ * address is the upgrade that introduced the key, not the vault's original
+ * package ID, so only the module and name are compared; nothing outside the
+ * vault package can add a field to a round.
+ */
+function isSumTreeKey(type: string): boolean {
+  const tag = parseStructTag(type);
+  return (
+    tag.module === "holder_rewards" &&
+    tag.name === "SumTreeKey" &&
+    tag.typeParams.length === 0
+  );
+}
+
+/** Reads a shared round and the field that marks its tree. */
 export async function getRound(
   client: ClientWithCoreApi,
   objectId: string,
   vault: Pick<VaultDeployment, "originalPackageId">,
 ): Promise<RoundState> {
-  return decodeRoundObject(
-    await getSharedObject(client, objectId, "round"),
-    vault,
-  );
+  const object = await getSharedObject(client, objectId, "round");
+  const { dynamicFields, hasNextPage } = await client.core.listDynamicFields({
+    parentId: object.objectId,
+    limit: 50,
+  });
+  if (hasNextPage) throw new TypeError("round has unexpected dynamic fields");
+  return decodeRoundObject(object, vault, dynamicFields);
+}
+
+/**
+ * The vault package's shared `PackageVersion<BLAST_VAULT_PACKAGE>`. Its
+ * `version` is the live one: version 1 schedules plain Merkle rounds
+ * (`schedule_round`), version 2 and later only Merkle-sum rounds
+ * (`schedule_proven_round`).
+ */
+export async function getVaultPackageVersion(
+  client: ClientWithCoreApi,
+  vault: Pick<
+    VaultDeployment,
+    "originalPackageId" | "packageVersion" | "admin"
+  >,
+): Promise<PackageVersionState> {
+  return getPackageVersion(client, vault.packageVersion.objectId, {
+    admin: vault.admin,
+    otw: `${vault.originalPackageId}::blast_vault_package::BLAST_VAULT_PACKAGE`,
+  });
 }
 
 /**
