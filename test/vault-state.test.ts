@@ -193,6 +193,8 @@ test("decodes a published Round, then the same Round paid and settled", () => {
     [`${fixture.vaultOriginalPackageId}::holder_rewards::SumTreeKey`, true],
     [`${deployment.packageId}::vault::ProvenRootKey`, false],
     [`${deployment.packageId}::holder_rewards::SumTreeKey<u8>`, false],
+    ["u64", false],
+    ["vector<u8>", false],
   ] as const)
     assert.equal(
       decodeRoundObject(

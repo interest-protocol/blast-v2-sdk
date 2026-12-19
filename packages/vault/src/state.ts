@@ -407,6 +407,8 @@ export function decodeRoundObject(
  * vault package can add a field to a round.
  */
 function isSumTreeKey(type: string): boolean {
+  // A primitive or vector field name is no struct tag, so it is not the key.
+  if (!type.includes("::")) return false;
   const tag = parseStructTag(type);
   return (
     tag.module === "holder_rewards" &&

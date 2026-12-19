@@ -479,6 +479,8 @@ async function keepSuperseded(
 ): Promise<void> {
   const round = `rounds/${pending.number}`;
   const kept = `${round}/superseded-v${pending.version}`;
+  // A rerun after a crash must not copy the new accounting over the kept one.
+  if ((await store.read(`${kept}/manifest`)) !== undefined) return;
   await write(store, `${kept}/manifest`, pending);
   const accounting = await store.read(`${round}/accounting`);
   if (accounting !== undefined)
