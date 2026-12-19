@@ -28,7 +28,11 @@ type OperatorOptions = {
   execute?: boolean;
 };
 
-/** Node CLI over a file store. Publication stays unsigned; only explicit relay --execute reads a gas key. */
+/**
+ * Node CLI over a file store. Publication stays unsigned; only explicit relay --execute reads a gas key.
+ * No option selects the manifest format: every command reads the vault package's live version, so
+ * rounds are Merkle-sum (manifest version 3) from vault version 2 and plain (version 2) before.
+ */
 export async function runHolderRewardsOperator(args: string[]): Promise<void> {
   const { values, positionals } = parseArgs({
     args,

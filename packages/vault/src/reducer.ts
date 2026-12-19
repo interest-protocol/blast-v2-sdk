@@ -497,19 +497,28 @@ export function previewFeesCollected(
 /** What a published round commits to; its checkpoints and digest are in `RoundPublished`. */
 type RoundCommitment = Pick<
   RoundState,
-  "vaultId" | "number" | "root" | "leafCount"
+  "vaultId" | "number" | "root" | "leafCount" | "sumTree"
+>;
+
+/** The manifest fields a published round commits to. */
+type ManifestCommitment = Pick<
+  RewardManifest,
+  "version" | "vaultId" | "number" | "root" | "allocations"
 >;
 
 /**
- * Asserts a manifest is the one `round` committed: same vault, number, root
- * and leaf count. The root commits every leaf, so validate the manifest
- * itself first (`validateRewardManifest`) before relaying its proofs.
+ * Asserts a manifest is the one `round` committed: same tree (version 3 for
+ * a Merkle-sum round, version 2 for a round vault version 1 published),
+ * vault, number, root and leaf count. The root commits every leaf, so
+ * validate the manifest itself first (`validateRewardManifest`) before
+ * relaying its proofs.
  */
 export function assertRoundMatchesManifest(
   round: RoundCommitment,
-  manifest: Pick<RewardManifest, "vaultId" | "number" | "root" | "allocations">,
+  manifest: ManifestCommitment,
 ): void {
   if (
+    manifest.version !== (round.sumTree ? 3 : 2) ||
     round.vaultId !== manifest.vaultId ||
     round.number !== BigInt(manifest.number) ||
     round.root !== manifest.root ||
@@ -524,7 +533,7 @@ export function assertRoundMatchesManifest(
  */
 export function pendingRewardAllocations(
   round: RoundCommitment & Pick<RoundState, "claimedBitmap">,
-  manifest: Pick<RewardManifest, "vaultId" | "number" | "root" | "allocations">,
+  manifest: ManifestCommitment,
 ): RewardProof[] {
   assertRoundMatchesManifest(round, manifest);
   return manifest.allocations.filter(

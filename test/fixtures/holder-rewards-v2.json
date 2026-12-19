@@ -1,0 +1,47 @@
+{
+  "version": 2,
+  "leafDomain": "blast-holder-rewards-v2",
+  "vaultId": "0x000000000000000000000000000000000000000000000000000000000000000d",
+  "number": "0",
+  "startCheckpoint": "10",
+  "endCheckpoint": "20",
+  "root": "114e80767be7d15aa26dd647b7acd50850f5a341fb05a9f8b58725d09e66b2a9",
+  "manifestDigest": "670ebe7c8d3d3b8ecf52eac1a72ebabb255f56e5eacb9d0b0da5e88c943bdcbd",
+  "memeAmount": "90",
+  "quoteAmount": "120",
+  "allocations": [
+    {
+      "index": "0",
+      "beneficiary": "0x000000000000000000000000000000000000000000000000000000000000000a",
+      "memeAmount": "10",
+      "quoteAmount": "20",
+      "leaf": "deb65e7b49f5e15cbb04df9a3e7ce946eea228aedf211b92587be0a480d3fbf3",
+      "proof": [
+        "d46b231979b019aa5a786ec4acb37c6f1bb77343c7ec74033b41d095ba9db58f",
+        "a753d629d1cb1419de422999ead5b1c4c319730d3e513e7c1ffb3a4df7394e51"
+      ]
+    },
+    {
+      "index": "1",
+      "beneficiary": "0x000000000000000000000000000000000000000000000000000000000000000b",
+      "memeAmount": "30",
+      "quoteAmount": "40",
+      "leaf": "d46b231979b019aa5a786ec4acb37c6f1bb77343c7ec74033b41d095ba9db58f",
+      "proof": [
+        "deb65e7b49f5e15cbb04df9a3e7ce946eea228aedf211b92587be0a480d3fbf3",
+        "a753d629d1cb1419de422999ead5b1c4c319730d3e513e7c1ffb3a4df7394e51"
+      ]
+    },
+    {
+      "index": "2",
+      "beneficiary": "0x000000000000000000000000000000000000000000000000000000000000000c",
+      "memeAmount": "50",
+      "quoteAmount": "60",
+      "leaf": "5a54366f5712931db217833c77abd8dc668f104cddaf7a3f3a2168f73a73c6b1",
+      "proof": [
+        "5a54366f5712931db217833c77abd8dc668f104cddaf7a3f3a2168f73a73c6b1",
+        "0436bb435da3045112dd67ac1ae62505abdc95eea7104692008e6f4714ce7a71"
+      ]
+    }
+  ]
+}

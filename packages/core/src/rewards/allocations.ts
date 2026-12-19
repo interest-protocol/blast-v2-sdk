@@ -15,6 +15,17 @@ import {
   merkleProof,
   merkleRoot,
 } from "../merkle.ts";
+import type { RewardTreeNode } from "./tree.ts";
+import {
+  openRewardTree,
+  parseRewardTreeEntry,
+  REWARD_TREE_ENTRY_LENGTH,
+  rewardTreeEntry,
+  rewardTreeLayers,
+  rewardTreeParent,
+  rewardTreeProof,
+  rewardTreeRoot,
+} from "./tree.ts";
 
 export const MAX_REWARD_LEAVES = 65_536;
 export type HolderWeight = { address: string; weight: bigint };
@@ -23,15 +34,28 @@ export type RewardAllocation = {
   memeAmount: bigint;
   quoteAmount: bigint;
 };
+/**
+ * The tree a round's root commits, by the vault package version that
+ * publishes it. 2 is version 1's plain Merkle tree, whose root commits no
+ * totals. 3 is the Merkle-sum tree (`blast_vault::reward_tree`) of version 2
+ * and later: `holder_rewards::schedule_proven_round` accepts its root only
+ * when it allocates exactly the round's leaf count, Meme and Quote.
+ */
+export type RewardManifestVersion = 2 | 3;
 export type RewardProof = {
   index: string;
   beneficiary: string;
   memeAmount: string;
   quoteAmount: string;
+  /**
+   * Bottom up, as hex: the 32-byte siblings of a version 2 manifest, or the
+   * 48-byte `reward_tree` entries (digest, then Meme and Quote as
+   * little-endian u64) of a version 3 manifest.
+   */
   proof: string[];
 };
 export type RewardManifest = {
-  version: 2;
+  version: RewardManifestVersion;
   vaultId: string;
   number: string;
   startCheckpoint: string;
@@ -52,6 +76,8 @@ export type RewardManifestSummary = Omit<RewardManifest, "allocations"> & {
  * One immutable, canonically ordered allocation snapshot and its durable output namespace.
  * Writes must reject different content at an existing position and resolve only after durability.
  * The caller owns snapshot identity, progress, locking, and publication readiness.
+ * A stored hash is one tree node as hex: a 32-byte digest in a version 2 manifest, a 48-byte
+ * `reward_tree` entry in a version 3 manifest, so one namespace holds one version.
  */
 export type RewardManifestPageStore = {
   readAllocations(
@@ -94,14 +120,71 @@ const manifestHeaderBcs = bcs.struct("RewardManifestHeader", {
   end: bcs.u64(),
 });
 /**
- * `blast_vault::constants::reward_leaf_domain`: every vault's rounds hash
- * their leaves as `merkle::leaf(REWARD_LEAF_DOMAIN, bcs(leaf))`.
+ * `blast_vault::constants::reward_leaf_domain`: the leaves of the rounds vault
+ * version 1 publishes hash as `merkle::leaf(REWARD_LEAF_DOMAIN, bcs(leaf))`.
  */
 export const REWARD_LEAF_DOMAIN = "blast-holder-rewards-v2";
+/**
+ * `blast_vault::constants::proven_reward_leaf_domain`: the leaf domain of
+ * every round scheduled with `schedule_proven_round`, in its Merkle-sum tree.
+ */
+export const PROVEN_REWARD_LEAF_DOMAIN = "blast-holder-rewards-v3";
 
-/** One leaf digest: `blake2b256(0x00 || REWARD_LEAF_DOMAIN || bcs(leaf))`. */
-function rewardLeaf(bytes: Uint8Array): Uint8Array {
-  return merkleLeaf(REWARD_LEAF_DOMAIN, bytes);
+/** The hex of the entry beside a node that has no right neighbour: 48 zero bytes. */
+const EMPTY_ENTRY_HEX = "00".repeat(REWARD_TREE_ENTRY_LENGTH);
+
+const LEAF_DOMAINS = {
+  2: REWARD_LEAF_DOMAIN,
+  3: PROVEN_REWARD_LEAF_DOMAIN,
+} as const;
+
+/**
+ * The manifest version the vault package's live version schedules
+ * (`PackageVersion<BLAST_VAULT_PACKAGE>.version`): version 1's
+ * `schedule_round` takes a plain root; from version 2 `schedule_round` always
+ * aborts and `schedule_proven_round` takes a sum-tree root.
+ */
+export function rewardManifestVersion(
+  vaultPackageVersion: bigint,
+): RewardManifestVersion {
+  if (typeof vaultPackageVersion !== "bigint")
+    throw new TypeError("a vault package version is a bigint");
+  if (vaultPackageVersion < 1n)
+    throw new RangeError("a vault package version starts at 1");
+  return vaultPackageVersion === 1n ? 2 : 3;
+}
+
+function requireManifestVersion(version: unknown): RewardManifestVersion {
+  if (version !== 2 && version !== 3)
+    throw new Error("unsupported manifest version");
+  return version;
+}
+
+/** One leaf digest: `blake2b256(0x00 || the version's leaf domain || bcs(leaf))`. */
+function rewardLeaf(
+  version: RewardManifestVersion,
+  bytes: Uint8Array,
+): Uint8Array {
+  return merkleLeaf(LEAF_DOMAINS[version], bytes);
+}
+
+/** A manifest's root and each leaf's proof, in the tree its version commits. */
+function rewardTree(
+  version: RewardManifestVersion,
+  leaves: readonly RewardTreeNode[],
+): { root: Uint8Array; proof(index: number): Uint8Array[] } {
+  if (version === 2) {
+    const layers = merkleLayers(leaves.map((leaf) => leaf.digest));
+    return {
+      root: merkleRoot(layers),
+      proof: (index) => merkleProof(layers, index),
+    };
+  }
+  const layers = rewardTreeLayers(leaves);
+  return {
+    root: rewardTreeRoot(layers).digest,
+    proof: (index) => rewardTreeProof(layers, index),
+  };
 }
 
 /** Exact atomic-unit allocations, rounded down. Dust stays in the vault rewards balance. */
@@ -186,14 +269,21 @@ export function allocateHolderRewardPage(
   };
 }
 
-/** Builds the public payout list and every positional proof, independent of the signing key. */
+/**
+ * Builds the public payout list and every positional proof, independent of the signing key.
+ * `version` is the tree the vault's live package version schedules (`rewardManifestVersion`);
+ * build no other. Vault version 2 rejects a plain root; vault version 1 checks no proof, so
+ * a sum-tree root scheduled there would publish a round that pays no claim until it closes.
+ */
 export function buildRewardManifest(options: {
+  version: RewardManifestVersion;
   vaultId: string;
   number: bigint;
   startCheckpoint: bigint;
   endCheckpoint: bigint;
   allocations: readonly RewardAllocation[];
 }): RewardManifest {
+  const version = requireManifestVersion(options.version);
   const vaultId = rewardAddress(options.vaultId);
   requireU64("number", options.number);
   requireU64("startCheckpoint", options.startCheckpoint);
@@ -232,8 +322,13 @@ export function buildRewardManifest(options: {
     meme: allocation.memeAmount,
     quote: allocation.quoteAmount,
   }));
-  const layers = merkleLayers(
-    leaves.map((leaf) => rewardLeaf(leafBcs.serialize(leaf).toBytes())),
+  const tree = rewardTree(
+    version,
+    leaves.map((leaf) => ({
+      digest: rewardLeaf(version, leafBcs.serialize(leaf).toBytes()),
+      memeAmount: leaf.meme,
+      quoteAmount: leaf.quote,
+    })),
   );
   const memeAmount = requireU64(
     "total Meme",
@@ -244,12 +339,12 @@ export function buildRewardManifest(options: {
     allocations.reduce((sum, item) => sum + item.quoteAmount, 0n),
   );
   return {
-    version: 2,
+    version,
     vaultId,
     number: options.number.toString(),
     startCheckpoint: options.startCheckpoint.toString(),
     endCheckpoint: options.endCheckpoint.toString(),
-    root: toHex(merkleRoot(layers)),
+    root: toHex(tree.root),
     manifestDigest: toHex(
       blake2b256(
         manifestBcs
@@ -273,7 +368,7 @@ export function buildRewardManifest(options: {
       beneficiary: allocation.beneficiary,
       memeAmount: allocation.memeAmount.toString(),
       quoteAmount: allocation.quoteAmount.toString(),
-      proof: merkleProof(layers, index).map(toHex),
+      proof: tree.proof(index).map(toHex),
     })),
   };
 }
@@ -290,6 +385,7 @@ export async function buildRewardManifestPages(
   },
   store: RewardManifestPageStore,
 ): Promise<RewardManifestSummary> {
+  const version = requireManifestVersion(options.version);
   const vaultId = rewardAddress(options.vaultId);
   requireU64("number", options.number);
   requireU64("startCheckpoint", options.startCheckpoint);
@@ -323,7 +419,7 @@ export async function buildRewardManifestPages(
   const readHashes = async (level: number, offset: number, count: number) => {
     const hashes = await store.readHashes(level, offset, count);
     if (hashes.length !== count) throw new Error("incomplete Merkle page");
-    for (const hash of hashes) rewardDigest(hash);
+    for (const hash of hashes) rewardNode(version, hash);
     return hashes;
   };
   const writeHashes = async (
@@ -348,15 +444,22 @@ export async function buildRewardManifestPages(
     readHashes,
     writeHashes,
   );
-  const root = (await readHashes(level, 0, 1))[0];
-  if (root === undefined) throw new Error("missing Merkle root");
+  const top = (await readHashes(level, 0, 1))[0];
+  if (top === undefined) throw new Error("missing Merkle root");
+  const root = rewardNode(version, top);
+  // A sum tree's top entry carries what `schedule_proven_round` will compare with the budget.
+  if (
+    version === 3 &&
+    (root.memeAmount !== memeAmount || root.quoteAmount !== quoteAmount)
+  )
+    throw new Error("tree totals do not match the allocations");
   const summary: RewardManifestSummary = {
-    version: 2,
+    version,
     vaultId,
     number: options.number.toString(),
     startCheckpoint: options.startCheckpoint.toString(),
     endCheckpoint: options.endCheckpoint.toString(),
-    root,
+    root: toHex(root.digest),
     manifestDigest: toHex(digest.digest()),
     memeAmount: memeAmount.toString(),
     quoteAmount: quoteAmount.toString(),
@@ -434,7 +537,7 @@ async function writeManifestLeaves(
         quoteAmount + allocation.quoteAmount,
       );
       digest.update(bytes);
-      hashes.push(toHex(rewardLeaf(bytes)));
+      hashes.push(rewardLeafNode(options.version, bytes, allocation));
     }
     await writeHashes(0, offset, hashes);
   }
@@ -457,11 +560,10 @@ async function buildManifestMerkleLayers(
         Math.min(count * 2, width - offset * 2),
       );
       const parents: string[] = [];
-      for (let i = 0; i < below.length; i += 2) {
-        const left = rewardDigest(below[i] ?? "");
-        const right = rewardDigest(below[i + 1] ?? below[i] ?? "");
-        parents.push(toHex(merkleNode(left, right)));
-      }
+      for (let i = 0; i < below.length; i += 2)
+        parents.push(
+          rewardParentNode(options.version, below[i] ?? "", below[i + 1]),
+        );
       await writeHashes(level + 1, offset, parents);
     }
     width = parentWidth;
@@ -483,10 +585,10 @@ async function writeManifestProofs(
     const hashes = await readHashes(0, offset, count);
     const proofs = allocations.map((allocation, i): RewardProof => {
       if (
-        toHex(
-          rewardLeaf(
-            rewardLeafBytes(options, summary.vaultId, allocation, offset + i),
-          ),
+        rewardLeafNode(
+          options.version,
+          rewardLeafBytes(options, summary.vaultId, allocation, offset + i),
+          allocation,
         ) !== hashes[i]
       )
         throw new Error("allocation snapshot changed during construction");
@@ -524,12 +626,66 @@ async function fillManifestProofs(
     for (const [i, proof] of proofs.entries()) {
       const position = Math.floor((offset + i) / 2 ** proofLevel);
       const sibling = position ^ 1;
-      const hash = siblings[(sibling < width ? sibling : position) - start];
+      // An unpaired node pairs with itself in a plain tree, with the empty entry in a sum tree.
+      const hash =
+        sibling < width
+          ? siblings[sibling - start]
+          : options.version === 2
+            ? siblings[position - start]
+            : EMPTY_ENTRY_HEX;
       if (hash === undefined) throw new Error("missing proof sibling");
       proof.proof.push(hash);
     }
     width = Math.ceil(width / 2);
   }
+}
+
+/** A stored tree node as its digest and, in a sum tree, the amounts below it. */
+function rewardNode(
+  version: RewardManifestVersion,
+  value: string,
+): RewardTreeNode {
+  return version === 2
+    ? { digest: rewardDigest(value), memeAmount: 0n, quoteAmount: 0n }
+    : parseRewardTreeEntry(rewardTreeEntryBytes(value));
+}
+/** One allocation's stored leaf node: its leaf digest, with its amounts in a sum tree. */
+function rewardLeafNode(
+  version: RewardManifestVersion,
+  bytes: Uint8Array,
+  allocation: RewardAllocation,
+): string {
+  const digest = rewardLeaf(version, bytes);
+  return toHex(
+    version === 2
+      ? digest
+      : rewardTreeEntry({
+          digest,
+          memeAmount: allocation.memeAmount,
+          quoteAmount: allocation.quoteAmount,
+        }),
+  );
+}
+/** The stored node above `left` and its right neighbour, if it has one. */
+function rewardParentNode(
+  version: RewardManifestVersion,
+  left: string,
+  right: string | undefined,
+): string {
+  if (version === 2) {
+    const digest = rewardDigest(left);
+    return toHex(
+      merkleNode(digest, right === undefined ? digest : rewardDigest(right)),
+    );
+  }
+  return toHex(
+    rewardTreeEntry(
+      rewardTreeParent(
+        rewardNode(version, left),
+        right === undefined ? undefined : rewardNode(version, right),
+      ),
+    ),
+  );
 }
 function rewardProofPagesMatch(
   stored: readonly RewardProof[],
@@ -552,7 +708,11 @@ function rewardProofPagesMatch(
   );
 }
 
-/** Matches the contract's leaf domain and exact positional proof depth. */
+/**
+ * Whether `holder_rewards::claim` would accept `allocation` under the manifest's root: the
+ * version's leaf domain and exact positional proof. A version 3 proof must also add up to the
+ * manifest's Meme and Quote, as `schedule_proven_round` requires of the last leaf.
+ */
 export function verifyRewardProof(
   manifest: RewardManifest,
   allocation: RewardProof,
@@ -569,28 +729,46 @@ export function verifyRewardSummaryProof(
   allocation: RewardProof,
 ): boolean {
   try {
+    const version = requireManifestVersion(manifest.version);
     let index = Number(requireU64("index", BigInt(allocation.index)));
     const count = manifest.leafCount;
     if (
       !Number.isSafeInteger(count) ||
       count < 1 ||
       count > MAX_REWARD_LEAVES ||
-      index >= count ||
-      allocation.proof.length !== Math.ceil(Math.log2(count))
+      index >= count
     )
       return false;
+    const memeAmount = requireU64("meme", BigInt(allocation.memeAmount));
+    const quoteAmount = requireU64("quote", BigInt(allocation.quoteAmount));
     let digest = rewardLeaf(
+      version,
       leafBcs
         .serialize({
           vault: rewardAddress(manifest.vaultId),
           number: requireU64("number", BigInt(manifest.number)),
           index: BigInt(index),
           beneficiary: rewardAddress(allocation.beneficiary),
-          meme: requireU64("meme", BigInt(allocation.memeAmount)),
-          quote: requireU64("quote", BigInt(allocation.quoteAmount)),
+          meme: memeAmount,
+          quote: quoteAmount,
         })
         .toBytes(),
     );
+    if (version === 3) {
+      const totals = openRewardTree(
+        rewardDigest(manifest.root),
+        { digest, memeAmount, quoteAmount },
+        index,
+        count,
+        allocation.proof.map(rewardTreeEntryBytes),
+      );
+      return (
+        totals !== null &&
+        totals.memeAmount === BigInt(manifest.memeAmount) &&
+        totals.quoteAmount === BigInt(manifest.quoteAmount)
+      );
+    }
+    if (allocation.proof.length !== Math.ceil(Math.log2(count))) return false;
     for (const sibling of allocation.proof) {
       const bytes = rewardDigest(sibling);
       digest =
@@ -607,7 +785,7 @@ export function verifyRewardSummaryProof(
 export function validateRewardManifestSummary(
   summary: RewardManifestSummary,
 ): RewardManifestSummary {
-  if (summary.version !== 2) throw new Error("unsupported manifest version");
+  requireManifestVersion(summary.version);
   if (summary.vaultId !== rewardAddress(summary.vaultId))
     throw new TypeError("noncanonical vault");
   for (const key of [
@@ -640,8 +818,8 @@ export function validateRewardManifestSummary(
 export function validateRewardManifest(
   manifest: RewardManifest,
 ): RewardManifest {
-  if (manifest.version !== 2) throw new Error("unsupported manifest version");
   const expected = buildRewardManifest({
+    version: requireManifestVersion(manifest.version),
     vaultId: manifest.vaultId,
     number: BigInt(manifest.number),
     startCheckpoint: BigInt(manifest.startCheckpoint),
@@ -691,5 +869,12 @@ export function rewardAddress(value: string): string {
 export function rewardDigest(value: string): Uint8Array {
   if (!/^[0-9a-f]{64}$/.test(value))
     throw new TypeError("digest must be 32 canonical hex bytes");
+  return fromHex(value);
+}
+
+/** One version 3 proof entry or stored tree node: 48 canonical hex bytes. */
+export function rewardTreeEntryBytes(value: string): Uint8Array {
+  if (!/^[0-9a-f]{96}$/.test(value))
+    throw new TypeError("tree entry must be 48 canonical hex bytes");
   return fromHex(value);
 }

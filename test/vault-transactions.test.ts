@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { packageRoleType } from "@interest-protocol/blast-admin-sdk/transactions";
 import { coreRoleType } from "@interest-protocol/blast-core/roles";
@@ -11,10 +12,12 @@ import {
   VaultCalls,
   VaultTransactions,
 } from "@interest-protocol/blast-vault-sdk/transactions";
+import { bcs } from "@mysten/sui/bcs";
 import { Transaction } from "@mysten/sui/transactions";
-import { normalizeStructTag } from "@mysten/sui/utils";
+import { fromBase64, normalizeStructTag } from "@mysten/sui/utils";
 import {
   abiCoverage,
+  assertBuildersMatchAbi,
   moveCallArguments,
   moveCallTypeArguments,
   readAbi,
@@ -34,6 +37,18 @@ const pair = [
   normalizeStructTag(fixture.quoteType),
 ];
 const digest = new Uint8Array(32).fill(1);
+/** A 48-byte `reward_tree` entry: a digest, then Meme and Quote as little-endian u64. */
+const entry = new Uint8Array(48).fill(2);
+/**
+ * `holder_rewards` of the vault's version 2 bytecode (contracts 358fc949),
+ * which the frozen version 1 ABI does not have yet.
+ */
+const upgradedAbi = JSON.parse(
+  readFileSync(
+    new URL("./fixtures/vault-358fc949-holder-rewards.json", import.meta.url),
+    "utf8",
+  ),
+).modules as Parameters<typeof assertBuildersMatchAbi>[1];
 const registryId = `0x${BigInt(fixture.registryId).toString(16)}`;
 
 function moveCalls(tx: Transaction) {
@@ -188,18 +203,166 @@ test("anyone calls mirror the vault and holder_rewards arity", () => {
     [normalizeStructTag(fixture.venue)],
     [],
   ]);
+  const leaf = {
+    ...types,
+    round,
+    index: 0n,
+    beneficiary: "0xa11ce",
+    memeAmount: 1n,
+    quoteAmount: 0n,
+  };
+  assert.throws(
+    () => calls.claim({ ...leaf, proof: [new Uint8Array(31)] }),
+    /32 bytes/,
+  );
+  // A proof is all 32-byte siblings or all 48-byte entries, never a mix.
+  assert.throws(
+    () => calls.claim({ ...leaf, proof: [digest, entry] }),
+    /all be 32 bytes or all be 48 bytes/,
+  );
+  assert.throws(
+    () => calls.claim({ ...leaf, proof: [entry, digest] }),
+    /all be 32 bytes or all be 48 bytes/,
+  );
+});
+
+/** The BCS bytes of the `argument`th argument of the `call`th Move call, a pure input. */
+function pureArgument(tx: Transaction, call: number, argument: number) {
+  const moveCall = tx
+    .getData()
+    .commands.flatMap((command) =>
+      command.$kind === "MoveCall" ? [command.MoveCall] : [],
+    )[call];
+  const reference = moveCall?.arguments[argument];
+  assert.ok(reference?.$kind === "Input");
+  const input = tx.getData().inputs[reference.Input];
+  assert.ok(input?.$kind === "Pure");
+  return fromBase64(input.Pure.bytes);
+}
+
+test("proven rounds mirror the version 2 bytecode: schedule_proven_round and 48-byte claims", () => {
+  const terms = {
+    ...types,
+    vault,
+    number: 1n,
+    startCheckpoint: 100n,
+    endCheckpoint: 200n,
+    root: digest,
+    manifestDigest: digest,
+    leafCount: 3n,
+    memeAmount: 90n,
+    quoteAmount: 120n,
+    gasReserveAmount: 1n,
+    claimWindowDurationMs: 604_800_000n,
+    expectedTreasury: fixture.treasury,
+  };
+  const lastLeaf = {
+    beneficiary: "0xc",
+    memeAmount: 50n,
+    quoteAmount: 60n,
+    proof: [new Uint8Array(48), entry],
+  };
+  const schedule = new Transaction();
+  schedule.add(
+    calls.scheduleProvenRound({ ...terms, adminWitness: "0xaa", lastLeaf }),
+  );
+  assert.deepEqual(
+    assertBuildersMatchAbi(schedule, upgradedAbi, deployment.packageId),
+    ["holder_rewards::schedule_proven_round"],
+  );
+  assert.deepEqual(moveCallArguments(schedule, 0), [
+    "shared-mut:0x7a",
+    "object:0xaa",
+    "shared:0xa2",
+    ...Array(15).fill("pure"),
+    "clock",
+  ]);
+  assert.deepEqual(moveCallTypeArguments(schedule), [pair]);
+  // Move order after the vault, witness and version: the terms, then the last leaf.
+  const u64 = (argument: number) =>
+    BigInt(bcs.u64().parse(pureArgument(schedule, 0, argument)));
+  assert.deepEqual([3, 4, 5, 8, 9, 10, 11, 12].map(u64), [
+    1n,
+    100n,
+    200n,
+    3n,
+    90n,
+    120n,
+    1n,
+    604_800_000n,
+  ]);
+  const bytes = (argument: number) =>
+    bcs.vector(bcs.u8()).parse(pureArgument(schedule, 0, argument));
+  assert.deepEqual(bytes(6), Array.from(digest));
+  assert.deepEqual(bytes(7), Array.from(digest));
+  assert.equal(
+    bcs.Address.parse(pureArgument(schedule, 0, 13)),
+    id(fixture.treasury),
+  );
+  assert.equal(bcs.Address.parse(pureArgument(schedule, 0, 14)), id("0xc"));
+  assert.deepEqual([15, 16].map(u64), [50n, 60n]);
+  assert.deepEqual(
+    bcs.vector(bcs.vector(bcs.u8())).parse(pureArgument(schedule, 0, 17)),
+    lastLeaf.proof.map((sibling) => Array.from(sibling)),
+  );
+
+  // The last leaf's proof is 48-byte entries only.
   assert.throws(
     () =>
-      calls.claim({
-        ...types,
-        round,
-        index: 0n,
-        beneficiary: "0xa11ce",
-        memeAmount: 1n,
-        quoteAmount: 0n,
-        proof: [new Uint8Array(31)],
+      calls.scheduleProvenRound({
+        ...terms,
+        adminWitness: "0xaa",
+        lastLeaf: { ...lastLeaf, proof: [digest] },
       }),
-    /32 bytes/,
+    /48 bytes/,
+  );
+  assert.throws(
+    () =>
+      calls.scheduleProvenRound({
+        ...terms,
+        adminWitness: "0xaa",
+        root: new Uint8Array(48),
+        lastLeaf,
+      }),
+    /root must be 32 bytes/,
+  );
+
+  const txs = new VaultTransactions(deployment);
+  const adminCapId = id("0xcafe");
+  for (const [tx, functions] of [
+    [
+      txs.scheduleProvenRound({ ...terms, adminCapId, lastLeaf }),
+      ["sign_in", "schedule_proven_round"],
+    ],
+    [
+      txs.scheduleAndPublishProvenRound({ ...terms, adminCapId, lastLeaf }),
+      ["sign_in", "schedule_proven_round", "publish_round"],
+    ],
+  ] as const) {
+    assertBuildersMatchAbi(tx, upgradedAbi, deployment.packageId);
+    assert.deepEqual(
+      tx.getData().commands.map((command) => command.MoveCall?.function),
+      functions,
+    );
+    assert.deepEqual(moveCallTypeArguments(tx)[0], [
+      coreRoleType(deployment.core, "RewardsAdmin"),
+    ]);
+    assert.ok(moveCallArguments(tx, 1).includes("result:0"));
+  }
+
+  // A claim on a Merkle-sum round sends 48-byte entries through the same function.
+  const claim = txs.claimRewards({
+    ...types,
+    round,
+    leaves: [{ index: 2n, ...lastLeaf }],
+  });
+  assert.deepEqual(
+    assertBuildersMatchAbi(claim, upgradedAbi, deployment.packageId),
+    ["holder_rewards::claim"],
+  );
+  assert.deepEqual(
+    bcs.vector(bcs.vector(bcs.u8())).parse(pureArgument(claim, 0, 6)),
+    lastLeaf.proof.map((sibling) => Array.from(sibling)),
   );
 });
 

@@ -1,0 +1,395 @@
+{
+  "description": "holder_rewards functions of the vault's version 2 bytecode, from `sui move summary` of sui/launch/vault normalized as scripts/check-contract-abi.mjs normalizes abi/. The vault refreeze replaces this file.",
+  "baseline": {
+    "contractsCommit": "358fc949330774a0d9db0a32324212696cb05cee",
+    "suiCli": "1.77.2-51d177ad7d65"
+  },
+  "modules": {
+    "holder_rewards": {
+      "functions": [
+        {
+          "name": "claim",
+          "sdk": "builder",
+          "entry": false,
+          "typeParameters": [
+            {
+              "name": "Meme",
+              "phantom": false,
+              "constraints": []
+            },
+            {
+              "name": "Quote",
+              "phantom": false,
+              "constraints": []
+            }
+          ],
+          "parameters": [
+            {
+              "Reference": [
+                true,
+                {
+                  "Datatype": {
+                    "module": {
+                      "address": "blast_vault",
+                      "name": "holder_rewards"
+                    },
+                    "name": "Round",
+                    "type_arguments": [
+                      {
+                        "argument": {
+                          "NamedTypeParameter": "Meme"
+                        },
+                        "phantom": true
+                      },
+                      {
+                        "argument": {
+                          "NamedTypeParameter": "Quote"
+                        },
+                        "phantom": true
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "Reference": [
+                false,
+                {
+                  "Datatype": {
+                    "module": {
+                      "address": "blast_admin",
+                      "name": "package_version"
+                    },
+                    "name": "PackageVersion",
+                    "type_arguments": [
+                      {
+                        "argument": {
+                          "Datatype": {
+                            "module": {
+                              "address": "blast_vault",
+                              "name": "blast_vault_package"
+                            },
+                            "name": "BLAST_VAULT_PACKAGE",
+                            "type_arguments": []
+                          }
+                        },
+                        "phantom": true
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            "u64",
+            "address",
+            "u64",
+            "u64",
+            {
+              "vector": {
+                "vector": "u8"
+              }
+            },
+            {
+              "Reference": [
+                false,
+                {
+                  "Datatype": {
+                    "module": {
+                      "address": "sui",
+                      "name": "clock"
+                    },
+                    "name": "Clock",
+                    "type_arguments": []
+                  }
+                }
+              ]
+            },
+            {
+              "Reference": [
+                true,
+                {
+                  "Datatype": {
+                    "module": {
+                      "address": "sui",
+                      "name": "tx_context"
+                    },
+                    "name": "TxContext",
+                    "type_arguments": []
+                  }
+                }
+              ]
+            }
+          ],
+          "returns": []
+        },
+        {
+          "name": "publish_round",
+          "sdk": "builder",
+          "entry": false,
+          "typeParameters": [
+            {
+              "name": "Meme",
+              "phantom": false,
+              "constraints": []
+            },
+            {
+              "name": "Quote",
+              "phantom": false,
+              "constraints": []
+            }
+          ],
+          "parameters": [
+            {
+              "Reference": [
+                true,
+                {
+                  "Datatype": {
+                    "module": {
+                      "address": "blast_vault",
+                      "name": "vault"
+                    },
+                    "name": "Vault",
+                    "type_arguments": [
+                      {
+                        "argument": {
+                          "NamedTypeParameter": "Meme"
+                        },
+                        "phantom": true
+                      },
+                      {
+                        "argument": {
+                          "NamedTypeParameter": "Quote"
+                        },
+                        "phantom": true
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "Reference": [
+                false,
+                {
+                  "Datatype": {
+                    "module": {
+                      "address": "blast_admin",
+                      "name": "package_version"
+                    },
+                    "name": "PackageVersion",
+                    "type_arguments": [
+                      {
+                        "argument": {
+                          "Datatype": {
+                            "module": {
+                              "address": "blast_vault",
+                              "name": "blast_vault_package"
+                            },
+                            "name": "BLAST_VAULT_PACKAGE",
+                            "type_arguments": []
+                          }
+                        },
+                        "phantom": true
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "Reference": [
+                false,
+                {
+                  "Datatype": {
+                    "module": {
+                      "address": "blast_core",
+                      "name": "blast_treasury"
+                    },
+                    "name": "Treasury",
+                    "type_arguments": []
+                  }
+                }
+              ]
+            },
+            {
+              "Reference": [
+                false,
+                {
+                  "Datatype": {
+                    "module": {
+                      "address": "sui",
+                      "name": "clock"
+                    },
+                    "name": "Clock",
+                    "type_arguments": []
+                  }
+                }
+              ]
+            },
+            {
+              "Reference": [
+                true,
+                {
+                  "Datatype": {
+                    "module": {
+                      "address": "sui",
+                      "name": "tx_context"
+                    },
+                    "name": "TxContext",
+                    "type_arguments": []
+                  }
+                }
+              ]
+            }
+          ],
+          "returns": []
+        },
+        {
+          "name": "schedule_proven_round",
+          "sdk": "builder",
+          "entry": false,
+          "typeParameters": [
+            {
+              "name": "Meme",
+              "phantom": false,
+              "constraints": []
+            },
+            {
+              "name": "Quote",
+              "phantom": false,
+              "constraints": []
+            }
+          ],
+          "parameters": [
+            {
+              "Reference": [
+                true,
+                {
+                  "Datatype": {
+                    "module": {
+                      "address": "blast_vault",
+                      "name": "vault"
+                    },
+                    "name": "Vault",
+                    "type_arguments": [
+                      {
+                        "argument": {
+                          "NamedTypeParameter": "Meme"
+                        },
+                        "phantom": true
+                      },
+                      {
+                        "argument": {
+                          "NamedTypeParameter": "Quote"
+                        },
+                        "phantom": true
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "Reference": [
+                false,
+                {
+                  "Datatype": {
+                    "module": {
+                      "address": "blast_admin",
+                      "name": "blast_acl"
+                    },
+                    "name": "AdminWitness",
+                    "type_arguments": [
+                      {
+                        "argument": {
+                          "Datatype": {
+                            "module": {
+                              "address": "blast_core",
+                              "name": "blast_domain"
+                            },
+                            "name": "RewardsAdmin",
+                            "type_arguments": []
+                          }
+                        },
+                        "phantom": true
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "Reference": [
+                false,
+                {
+                  "Datatype": {
+                    "module": {
+                      "address": "blast_admin",
+                      "name": "package_version"
+                    },
+                    "name": "PackageVersion",
+                    "type_arguments": [
+                      {
+                        "argument": {
+                          "Datatype": {
+                            "module": {
+                              "address": "blast_vault",
+                              "name": "blast_vault_package"
+                            },
+                            "name": "BLAST_VAULT_PACKAGE",
+                            "type_arguments": []
+                          }
+                        },
+                        "phantom": true
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            "u64",
+            "u64",
+            "u64",
+            {
+              "vector": "u8"
+            },
+            {
+              "vector": "u8"
+            },
+            "u64",
+            "u64",
+            "u64",
+            "u64",
+            "u64",
+            "address",
+            "address",
+            "u64",
+            "u64",
+            {
+              "vector": {
+                "vector": "u8"
+              }
+            },
+            {
+              "Reference": [
+                false,
+                {
+                  "Datatype": {
+                    "module": {
+                      "address": "sui",
+                      "name": "clock"
+                    },
+                    "name": "Clock",
+                    "type_arguments": []
+                  }
+                }
+              ]
+            }
+          ],
+          "returns": []
+        }
+      ]
+    }
+  }
+}
