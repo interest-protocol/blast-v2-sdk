@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -13,9 +16,6 @@ jobs:
       run:
         working-directory: sdk
     env:
-      # Fine-grained PAT with contents:read on interest-protocol/blast-v2-contracts.
-      # Without it the contracts are not checked out and the ABI parity test skips.
-      CONTRACTS_READ_TOKEN: ${{ secrets.CONTRACTS_READ_TOKEN }}
       SUI_RELEASE: mainnet-v1.77.2
     steps:
       - uses: actions/checkout@v4
@@ -33,7 +33,6 @@ jobs:
       - run: npm run check:generated --workspace @interest-protocol/blast-partner-client
       - run: npm run check:package
       - name: Check out the contracts commit the ABI is frozen at
-        if: env.CONTRACTS_READ_TOKEN != ''
         uses: actions/checkout@v4
         with:
           repository: interest-protocol/blast-v2-contracts
@@ -41,10 +40,8 @@ jobs:
           # blast-sui and boosts artifacts' own baselines reachable.
           ref: 86ee8cf9df8e9b2ec920f9564e2fda8afbf82106
           fetch-depth: 0
-          token: ${{ secrets.CONTRACTS_READ_TOKEN }}
           path: blast-v2-contracts
       - name: Install the pinned Sui CLI
-        if: env.CONTRACTS_READ_TOKEN != ''
         run: |
           curl -fsSL -o sui.tgz \
             "https://github.com/MystenLabs/sui/releases/download/${SUI_RELEASE}/sui-${SUI_RELEASE}-ubuntu-x86_64.tgz"
@@ -52,6 +49,5 @@ jobs:
           tar -xzf sui.tgz -C "$HOME/.local/bin" ./sui
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Check the published utility contract ABI
-        if: env.CONTRACTS_READ_TOKEN != ''
         run: npm run check:abi --workspace @interest-protocol/blast-util-sdk
       - run: npm test
