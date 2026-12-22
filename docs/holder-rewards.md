@@ -14,37 +14,78 @@ a proof. Each leaf pays its committed beneficiary once.
 accounting, Merkle manifests, and `holderRewardsOperator`: the index, prepare,
 publish, advance, and relay workflow over a `HolderRewardsStore` that you
 supply. Round reads and builders are the vault package's: `getVault`,
-`getRound`, `assertRoundMatchesManifest`, `pendingRewardAllocations`, and
-`VaultTransactions.scheduleRound`, `publishRound` (permissionless),
-`scheduleAndPublishRound` (one PTB, only at a zero round notice),
-`cancelRound`, the `*RoundDelay` builders, `claimRewards`, `settleGasReserve`
-and `closeRound`. The Node operator is `npm run holder-rewards -- <command> ...`
+`getRound`, `getVaultPackageVersion`, `assertRoundMatchesManifest`,
+`pendingRewardAllocations`, and `VaultTransactions.scheduleProvenRound`
+(`scheduleRound` on vault version 1), `publishRound` (permissionless),
+`scheduleAndPublishProvenRound` (`scheduleAndPublishRound` on version 1; one
+PTB, only at a zero round notice), `cancelRound`, the `*RoundDelay` builders,
+`claimRewards`, `settleGasReserve` and `closeRound`. The Node operator is `npm run holder-rewards -- <command> ...`
 from this repository; it runs the same workflow over a file store
 (`operator/`).
 
 ## Rounds
 
-`schedule_round` and `publish_round` require the vault's next round number, a
+Scheduling and `publish_round` require the vault's next round number, a
 checkpoint interval that starts at or after the previous round's end, a 32-byte
 root and manifest digest, 1 to 65,536 leaves, and a nonzero budget within the
 vault's unreserved rewards; the gas reserve is at most 10% of the round's
-Quote. Publication reserves that budget into the `Round`. The leaf is
-`merkle::leaf(REWARD_LEAF_DOMAIN, bcs(vault ID, round, index, beneficiary,
-meme, quote))` = Blake2b-256 of `0x00 || "blast-holder-rewards-v2" || payload`;
-internal nodes hash `0x01 || left || right`, and a lone last node pairs with
-itself. `buildRewardManifest` reproduces the contracts' vector
-(`contracts/docs/vectors/holder-rewards.json`, version 2) byte for byte.
+Quote. Publication reserves that budget into the `Round`.
+
+The tree a root commits follows the vault package's live version
+(`PackageVersion<BLAST_VAULT_PACKAGE>.version`, read with
+`getVaultPackageVersion`). `rewardManifestVersion(version)` names the manifest
+version to build, and `buildRewardManifest` takes it as `version`; it has no
+default.
+
+| Vault package version | Manifest `version` | Leaf domain | Tree | Schedule call | Proof entries |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 2 | `blast-holder-rewards-v2` | Plain Merkle | `schedule_round` | 32-byte siblings |
+| 2 and later | 3 | `blast-holder-rewards-v3` | Merkle-sum (`blast_vault::reward_tree`) | `schedule_proven_round` | 48-byte entries |
+
+In both, a leaf is `merkle::leaf(domain, bcs(vault ID, round, index,
+beneficiary, meme, quote))` = Blake2b-256 of `0x00 || domain || payload`.
+
+- **Plain Merkle (manifest version 2).** Internal nodes hash
+  `0x01 || left || right`, and a lone last node pairs with itself. The root
+  commits no totals.
+- **Merkle-sum (manifest version 3).** A node's entry is 48 bytes: its 32-byte
+  digest, then the Meme and the Quote allocated below it, each a little-endian
+  u64. A parent's digest hashes `0x01 || left entry || right entry`, and its
+  amounts are its children's sums. A node without a right neighbour pairs with
+  48 zero bytes. The root is the top node's 32-byte digest.
+  `schedule_proven_round` takes the last leaf (index `leafCount - 1`) and its
+  proof, and aborts (`round_mismatch`) unless the root commits exactly the
+  stated leaf count, Meme and Quote, so a published round can always pay every
+  leaf.
+
+From version 2, `schedule_round` always aborts (`unproven_round`), and a round
+version 1 left scheduled cannot be published: schedule it again as a
+Merkle-sum round. A published round keeps the tree it was published with. A
+round with a `holder_rewards::SumTreeKey` field (`RoundState.sumTree`) verifies
+version 3 leaves with 48-byte entries. A round version 1 published has no such
+field and keeps verifying version 2 leaves with 32-byte siblings, also after
+the upgrade. `assertRoundMatchesManifest` rejects a manifest of the other
+version.
+
+`buildRewardManifest` reproduces the contracts' vectors byte for byte:
+`contracts/docs/vectors/holder-rewards.json` (version 3) and
+`contracts/docs/vectors/holder-rewards-v2.json` (version 2). The manifest
+digest covers the allocations, not their tree, so both versions of one
+allocation share a digest and differ in root.
 
 ```ts
+const vaults = new VaultTransactions(vaultDeployment(blast));
+const packageVersion = await getVaultPackageVersion(client, vaultDeployment(blast));
 const manifest = buildRewardManifest({
+  version: rewardManifestVersion(packageVersion.version), // 3 from vault version 2
   vaultId,
   number: vault.nextRound,
   startCheckpoint,
   endCheckpoint,
   allocations,
 });
-const vaults = new VaultTransactions(vaultDeployment(blast));
-const schedule = vaults.scheduleRound({
+const last = manifest.allocations.at(-1); // the leaf `schedule_proven_round` opens
+const schedule = vaults.scheduleProvenRound({
   memeType,
   quoteType,
   vault, // the shared Vault
@@ -60,7 +101,15 @@ const schedule = vaults.scheduleRound({
   gasReserveAmount: 0n, // at most 10% of the round's Quote
   claimWindowDurationMs: 604_800_000n, // claims stay open seven days from publication
   expectedTreasury, // the core Treasury's destination
+  lastLeaf: {
+    beneficiary: last.beneficiary,
+    memeAmount: BigInt(last.memeAmount),
+    quoteAmount: BigInt(last.quoteAmount),
+    proof: last.proof.map((entry) => fromHex(entry)), // 48-byte entries
+  },
 });
+// On vault version 1, build `version: 2` and call `vaults.scheduleRound` with
+// the same terms and no `lastLeaf`.
 // After the vault's round notice, anyone publishes it.
 const publish = vaults.publishRound({ memeType, quoteType, vault });
 // Validate the public manifest before relaying its proofs.
@@ -69,6 +118,7 @@ const relay = vaults.claimRewards({
   memeType,
   quoteType,
   round, // the shared Round
+  // `getRound` reads the round's tree; a manifest of the other version throws here.
   leaves: pendingRewardAllocations(roundState, manifest).map((leaf) => ({
     index: BigInt(leaf.index),
     beneficiary: leaf.beneficiary,
@@ -90,8 +140,12 @@ flooring, sum `pageWeight` to check complete global coverage, and sum
 applies no pricing or eligibility policy.
 
 `buildRewardManifestPages` consumes a `RewardManifestPageStore` with bounded
-allocation, Merkle-hash and proof reads/writes. It preserves the BCS digest,
-leaf domain, positional indices and odd-node pairing byte for byte. The caller
+allocation, Merkle-hash and proof reads/writes. It takes the same `version`
+and preserves the BCS digest, leaf domain, positional indices and odd-node
+pairing byte for byte. A stored hash is one tree node as hex: a 32-byte digest
+(64 characters) in a version 2 manifest, a 48-byte entry (96 characters) in a
+version 3 manifest, and proof entries have the same lengths. A store must not
+assume 64 characters, and one output namespace holds one version. The caller
 selects a positive bounded `pageSize`; the 65,536 positive-leaf limit still
 applies. Every output page is read back, every proof is checked against the
 root, and the function returns a `RewardManifestSummary` only after all pages
@@ -107,7 +161,10 @@ paged endpoint; a summary alone cannot recover them.
 `validateRewardManifestSummary` checks a summary's canonical fields, bounded
 leaf count, positive funding and digest lengths; it cannot prove allocations or
 eligibility, so require complete durable construction evidence before signing.
-`verifyRewardSummaryProof` checks an individual proof against that commitment.
+`verifyRewardSummaryProof` checks an individual proof against that commitment;
+a version 3 proof must also add up to the summary's Meme and Quote. To schedule
+from a summary, read the last leaf (index `leafCount - 1`) and its proof back
+from the proof store for `scheduleProvenRound`.
 
 ## Operator configuration
 
@@ -195,7 +252,12 @@ rounds down. Dust stays in the vault's rewards balance for later rounds.
 
 `prepare` writes `rounds/N/accounting.json`, `manifest.json`, and
 `pending.json`. It allocates both assets according to eligible holding time and
-freezes indexing until publication is confirmed. No weight or no payable amount
+freezes indexing until publication is confirmed. The manifest's version
+follows the vault package's live version, read on every command: version 2 on
+vault version 1, version 3 from vault version 2. `inspect` reports both as
+`packageVersion` and `manifestVersion`. `publish-tx` rejects a manifest of the
+other version, and for version 3 builds `schedule_proven_round` with the last
+leaf and its proof. No weight or no payable amount
 means no round. Exclusions include the zero address, the vault, and additional
 configured custody addresses. Set a public, stable eligibility policy before
 publishing. Accounting excludes balances inside contracts and does not infer the
@@ -212,6 +274,36 @@ and round ID. To execute payouts with a gas-only key, provide
 This supports an Ed25519 `suiprivkey`; the relay key needs no admin
 capability. Rerunning refreshes paid bits. A racing claim can abort a batch,
 after which rerunning skips the already paid allocations.
+
+## Vault upgrade to version 2
+
+No setting selects the manifest format. Every command reads the vault's
+`PackageVersion`, so the switch to Merkle-sum rounds happens when the upgrade
+is activated on chain. On that day:
+
+1. Run `inspect` until `packageVersion` is `2` and `manifestVersion` is `3`.
+   It only reads, so the config needs no change yet. Publishing the upgraded
+   package does not advance the version: until it does, only the version 1
+   bytecode passes the version check, so leave `vault.packageId` alone.
+2. Once the version is `2`, set `vault.packageId` in the config to the
+   upgraded package ID. Calls target it; `originalPackageId` and the shared
+   objects do not change. Since the version advanced, the version 1 bytecode
+   aborts every call, claims included.
+3. If a round was prepared but not published before the upgrade, run `prepare`
+   again. It replaces the pending version 2 manifest with a version 3 one for
+   the same interval, and keeps the replaced manifest and accounting under
+   `rounds/N/superseded-v2/`. Publish the new manifest in place of the old
+   one, then run `publish-tx`: it schedules the round again with
+   `schedule_proven_round`, also when version 1 had already scheduled it,
+   because that schedule can no longer be published (`unproven_round`).
+4. Rounds version 1 published need nothing. `advance` and `relay` keep using
+   their version 2 manifests and 32-byte proofs until each round closes.
+
+Before the upgrade the operator keeps building version 2 manifests. Vault
+version 1 checks no proof when it schedules, so it would accept a manifest
+version 3 root and publish a round that pays no claim until it closes: never
+pass one to `scheduleRound`. `publish-tx` refuses to. Vault version 2 rejects
+a manifest version 2 (plain) root.
 
 ## Recovery and trust
 
@@ -235,9 +327,11 @@ manifest digest, not its bytes or URL. Availability is necessary for
 independent claims.
 
 Publication is trusted allocation: a Blast administrator can allocate rewards
-to itself, omit holders, or commit a malformed tree. On-chain checks prevent
-reserving more than the vault's unreserved rewards but do not prove the root's
-totals or historical eligibility. A scheduled round can be cancelled before
+to itself or omit holders. On-chain checks prevent reserving more than the
+vault's unreserved rewards. From vault version 2 they also prove that the
+root's leaves add up to exactly the round's budget, so every leaf can be paid;
+on version 1 the root's totals are unproven. No version proves historical
+eligibility. A scheduled round can be cancelled before
 publication; a published round returns its unclaimed balances and unsettled gas
 reserve to the vault at its claim deadline (`close_round`, permissionless).
 Claims never pause and stay payable while the vault package version is

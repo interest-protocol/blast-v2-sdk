@@ -4,8 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import test from "node:test";
+import { packageVersionBcs } from "@interest-protocol/blast-admin-sdk/state";
 import type { RewardManifest } from "@interest-protocol/blast-core/rewards/allocations";
-import { validateRewardManifest } from "@interest-protocol/blast-core/rewards/allocations";
+import {
+  buildRewardManifest,
+  validateRewardManifest,
+} from "@interest-protocol/blast-core/rewards/allocations";
 import {
   createHolderLedger,
   resetHolderWeights,
@@ -17,7 +21,7 @@ import type { VaultDeployment } from "@interest-protocol/blast-vault-sdk/transac
 import { bcs } from "@mysten/sui/bcs";
 import { SuiGrpcClient } from "@mysten/sui/grpc";
 import { Transaction } from "@mysten/sui/transactions";
-import { fromBase64, normalizeSuiAddress } from "@mysten/sui/utils";
+import { fromBase64, fromHex, normalizeSuiAddress } from "@mysten/sui/utils";
 import { withOperatorLock, writeOperatorJson } from "../operator/file-store.ts";
 import { runHolderRewardsOperator } from "../operator/holder-rewards.ts";
 
@@ -80,11 +84,23 @@ test("SDK operator checks the chain inside the caller's store lock", async (t) =
   assert.deepEqual(events, ["lock", "rpc", "unlock"]);
 });
 
+/**
+ * One round from indexing to relay. `packageVersion` is the vault package's
+ * live version when the round is prepared. `upgrade` moves it from 1 to 2
+ * mid-round: `"scheduled"` after version 1 scheduled the round, before it is
+ * published; `"published"` after version 1 published it.
+ */
 async function roundJourney(
   t: TestContext,
-  options: { skippedDay: boolean; roundDelayMs: bigint },
+  options: {
+    skippedDay: boolean;
+    roundDelayMs: bigint;
+    packageVersion: bigint;
+    upgrade?: "scheduled" | "published";
+  },
 ) {
-  const { skippedDay, roundDelayMs } = options;
+  const { skippedDay, roundDelayMs, upgrade } = options;
+  let { packageVersion } = options;
   const dir = await mkdtemp(join(tmpdir(), "blast-holder-rewards-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const address = normalizeSuiAddress;
@@ -97,6 +113,8 @@ async function roundJourney(
   const originalPackageId = address("0x99");
   const packageId = address("0x100");
   const corePackageId = address("0xc0e");
+  const adminPackageId = address("0xad");
+  const packageVersionId = address("0x95");
   const shared = (objectId: string) => ({
     objectId: address(objectId),
     initialSharedVersion: "1",
@@ -130,7 +148,7 @@ async function roundJourney(
         originalPackageId: corePackageId,
         treasury: shared("0x97"),
       },
-      admin: { packageId: address("0xad"), acl: shared("0x93") },
+      admin: { packageId: adminPackageId, acl: shared("0x93") },
     },
     vaultId,
     adminCapId: address("0x94"),
@@ -150,6 +168,8 @@ async function roundJourney(
   const ledgerPrototype = Object.getPrototypeOf(client.ledgerService);
   let published: RewardManifest | undefined;
   let scheduled: RewardManifest | undefined;
+  /** Whether the bytecode that published the round marked it a Merkle-sum round. */
+  let publishedSumTree = false;
   let previousEnd = skippedDay ? 0n : null;
   const number = skippedDay ? 1n : 0n;
   t.mock.method(console, "log", () => {});
@@ -285,6 +305,22 @@ async function roundJourney(
         objectId: request.objectId,
         owner: { $kind: "Shared", Shared: { initialSharedVersion: "1" } },
       };
+      if (request.objectId === packageVersionId)
+        return {
+          object: {
+            ...base,
+            type: `${adminPackageId}::package_version::PackageVersion<${originalPackageId}::blast_vault_package::BLAST_VAULT_PACKAGE>`,
+            content: packageVersionBcs
+              .serialize({
+                id: uid(packageVersionId),
+                valid_pause_bits: 1,
+                paused: 0,
+                package_witness: `${originalPackageId.slice(2)}::blast_vault_package::PackageWitness`,
+                version: packageVersion,
+              })
+              .toBytes(),
+          },
+        };
       if (request.objectId === vaultId)
         return {
           object: {
@@ -318,6 +354,41 @@ async function roundJourney(
       };
     },
   );
+  // Only the round's dynamic fields are listed: `SumTreeKey` marks a Merkle-sum round.
+  t.mock.method(
+    Object.getPrototypeOf(client.core),
+    "listDynamicFields",
+    async (request: { parentId: string }) => {
+      assert.equal(request.parentId, roundId);
+      return {
+        hasNextPage: false,
+        cursor: null,
+        dynamicFields: publishedSumTree
+          ? [
+              {
+                $kind: "DynamicField",
+                name: {
+                  type: `${packageId}::holder_rewards::SumTreeKey`,
+                  bcs: new Uint8Array([0]),
+                },
+              },
+            ]
+          : [],
+      };
+    },
+  );
+  /** A pure argument of one Move call of a written transaction file. */
+  const pureArgument = (tx: Transaction, command: number, argument: number) => {
+    const reference =
+      tx.getData().commands[command]?.MoveCall?.arguments[argument];
+    assert.ok(reference?.$kind === "Input");
+    const input = tx.getData().inputs[reference.Input];
+    assert.ok(input?.$kind === "Pure");
+    return fromBase64(input.Pure.bytes);
+  };
+  const proofBcs = bcs.vector(bcs.vector(bcs.u8()));
+  const proofBytes = (proof: string[]) =>
+    proof.map((sibling) => Array.from(fromHex(sibling)));
 
   if (skippedDay) {
     await run("index", "--until", "1");
@@ -336,6 +407,22 @@ async function roundJourney(
   }
   await run("prepare");
   const prepared = (await readJson(pendingPath)) as RewardManifest;
+  // The manifest follows the vault package's live version.
+  const proven = packageVersion >= 2n;
+  assert.equal(prepared.version, proven ? 3 : 2);
+  assert.ok(
+    prepared.allocations.every((allocation) =>
+      allocation.proof.every((entry) => entry.length === (proven ? 96 : 64)),
+    ),
+  );
+  assert.deepEqual(
+    await readJson(join(dir, "rounds", number.toString(), "manifest.json")),
+    prepared,
+  );
+  await run("inspect");
+  const inspected = await readJson(join(dir, "inspect.json"));
+  assert.equal(inspected.packageVersion, packageVersion.toString());
+  assert.equal(inspected.manifestVersion, prepared.version);
   assert.equal(prepared.number, number.toString());
   assert.equal(prepared.startCheckpoint, skippedDay ? "1" : "0");
   assert.equal(prepared.endCheckpoint, "2");
@@ -374,11 +461,12 @@ async function roundJourney(
   const calls = () =>
     publishTx.getData().commands.map((command) => command.MoveCall?.function);
   // At a zero round notice one PTB schedules and publishes.
+  const schedule = proven ? "schedule_proven_round" : "schedule_round";
   assert.deepEqual(
     calls(),
     roundDelayMs === 0n
-      ? ["sign_in", "schedule_round", "publish_round"]
-      : ["sign_in", "schedule_round"],
+      ? ["sign_in", schedule, "publish_round"]
+      : ["sign_in", schedule],
   );
   const signIn = publishTx.getData().commands[0]?.MoveCall;
   assert.deepEqual(signIn?.typeArguments, [
@@ -395,9 +483,66 @@ async function roundJourney(
     BigInt(bcs.u64().parse(fromBase64(windowInput.Pure.bytes))),
     604_800_000n,
   );
+  /** `schedule_proven_round` ends with the last leaf, bob's, and its proof. */
+  const assertLastLeaf = (tx: Transaction, manifest: RewardManifest) => {
+    const last = manifest.allocations.at(-1);
+    assert.ok(last);
+    assert.equal(tx.getData().commands[1]?.MoveCall?.arguments.length, 19);
+    assert.equal(bcs.Address.parse(pureArgument(tx, 1, 14)), bob);
+    assert.equal(BigInt(bcs.u64().parse(pureArgument(tx, 1, 15))), 100n);
+    assert.equal(BigInt(bcs.u64().parse(pureArgument(tx, 1, 16))), 200n);
+    assert.deepEqual(
+      proofBcs.parse(pureArgument(tx, 1, 17)),
+      proofBytes(last.proof),
+    );
+    assert.deepEqual(
+      bcs.vector(bcs.u8()).parse(pureArgument(tx, 1, 6)),
+      Array.from(fromHex(manifest.root)),
+    );
+  };
+  if (proven) assertLastLeaf(publishTx, prepared);
+  else assert.equal(call?.arguments.length, 15);
+  let manifest = prepared;
+  if (upgrade === "scheduled") {
+    // Version 1 scheduled the plain round; the upgrade lands before it is published.
+    scheduled = prepared;
+    packageVersion = 2n;
+    await assert.rejects(
+      () => run("publish-tx"),
+      /manifest version 2 cannot be scheduled: vault package version 2 takes manifest version 3; prepare the round again/,
+    );
+    // `prepare` replaces the manifest the upgraded vault can no longer schedule.
+    await run("prepare");
+    manifest = (await readJson(pendingPath)) as RewardManifest;
+    assert.equal(manifest.version, 3);
+    assert.equal(manifest.manifestDigest, prepared.manifestDigest);
+    assert.notEqual(manifest.root, prepared.root);
+    // The replaced manifest and its accounting are kept, not overwritten.
+    const kept = join(
+      dir,
+      "rounds",
+      prepared.number.toString(),
+      "superseded-v2",
+    );
+    assert.deepEqual(await readJson(join(kept, "manifest.json")), prepared);
+    assert.ok(await readJson(join(kept, "accounting.json")));
+    await assert.rejects(() => run("prepare"), /already exists/);
+    // The slot still holds the plain root under the same manifest digest: schedule again.
+    await run("publish-tx");
+    const rescheduled = Transaction.from(
+      (await readJson(join(dir, "publish-tx.json"))).transaction,
+    );
+    assert.deepEqual(
+      rescheduled
+        .getData()
+        .commands.map((command) => command.MoveCall?.function),
+      ["sign_in", "schedule_proven_round"],
+    );
+    assertLastLeaf(rescheduled, manifest);
+  }
   if (roundDelayMs !== 0n) {
     // Once scheduled, rerunning builds only the permissionless publication.
-    scheduled = prepared;
+    scheduled = manifest;
     await run("publish-tx");
     const publication = Transaction.from(
       (await readJson(join(dir, "publish-tx.json"))).transaction,
@@ -410,7 +555,14 @@ async function roundJourney(
     );
   }
 
-  published = prepared;
+  published = manifest;
+  publishedSumTree = packageVersion >= 2n;
+  if (upgrade === "published") {
+    // The upgrade lands after version 1 published the round: it stays a plain round.
+    packageVersion = 2n;
+    // A published round is advanced, never replaced.
+    await assert.rejects(() => run("prepare"), /already exists/);
+  }
   await run("advance", "--round", roundId);
   await run(
     "relay",
@@ -432,12 +584,66 @@ async function roundJourney(
       ]),
     [["holder_rewards", "claim"]],
   );
+  // Leaf 0 is paid; leaf 1's proof goes out as the round's tree takes it:
+  // 48-byte entries for a Merkle-sum round, 32-byte siblings otherwise.
+  const unpaid = manifest.allocations[1];
+  assert.ok(unpaid);
+  assert.equal(unpaid.proof[0]?.length, publishedSumTree ? 96 : 64);
+  assert.deepEqual(
+    proofBcs.parse(pureArgument(relayTx, 0, 6)),
+    proofBytes(unpaid.proof),
+  );
+  // A manifest of the other tree never relays against this round.
+  const other = buildRewardManifest({
+    version: publishedSumTree ? 2 : 3,
+    vaultId,
+    number,
+    startCheckpoint: BigInt(manifest.startCheckpoint),
+    endCheckpoint: BigInt(manifest.endCheckpoint),
+    allocations: manifest.allocations.map((allocation) => ({
+      beneficiary: allocation.beneficiary,
+      memeAmount: BigInt(allocation.memeAmount),
+      quoteAmount: BigInt(allocation.quoteAmount),
+    })),
+  });
+  const otherPath = join(dir, "other-manifest.json");
+  await writeOperatorJson(otherPath, other);
+  await assert.rejects(
+    () => run("relay", "--round", roundId, "--manifest", otherPath),
+    /does not match the published round/,
+  );
 }
 
-for (const skippedDay of [false, true]) {
-  test(`CLI runs a round ${skippedDay ? "after a skipped day" : "from activation"} at a zero round notice`, (t) =>
-    roundJourney(t, { skippedDay, roundDelayMs: 0n }));
+for (const packageVersion of [1n, 2n]) {
+  const tree =
+    packageVersion === 1n
+      ? "a plain round on vault version 1"
+      : "a Merkle-sum round on vault version 2";
+  for (const skippedDay of [false, true]) {
+    test(`CLI runs ${tree} ${skippedDay ? "after a skipped day" : "from activation"} at a zero round notice`, (t) =>
+      roundJourney(t, { skippedDay, roundDelayMs: 0n, packageVersion }));
+  }
+
+  test(`CLI schedules, then publishes, ${tree} behind the vault's round notice`, (t) =>
+    roundJourney(t, {
+      skippedDay: false,
+      roundDelayMs: 7_200_000n,
+      packageVersion,
+    }));
 }
 
-test("CLI schedules, then publishes, a round behind the vault's round notice", (t) =>
-  roundJourney(t, { skippedDay: false, roundDelayMs: 7_200_000n }));
+test("CLI prepares and schedules again when the vault upgrades over a scheduled plain round", (t) =>
+  roundJourney(t, {
+    skippedDay: false,
+    roundDelayMs: 7_200_000n,
+    packageVersion: 1n,
+    upgrade: "scheduled",
+  }));
+
+test("CLI still relays 32-byte proofs for a round version 1 published before the upgrade", (t) =>
+  roundJourney(t, {
+    skippedDay: false,
+    roundDelayMs: 0n,
+    packageVersion: 1n,
+    upgrade: "published",
+  }));

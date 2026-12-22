@@ -182,6 +182,7 @@ test("pending allocations follow the round's claimed bitmap", () => {
     root: "ab".repeat(32),
     leafCount: 3,
     claimedBitmap: [0b010n],
+    sumTree: true,
   };
   const allocation = (index: number): RewardProof => ({
     index: index.toString(),
@@ -191,6 +192,7 @@ test("pending allocations follow the round's claimed bitmap", () => {
     proof: [],
   });
   const manifest = {
+    version: 3 as const,
     vaultId: fixture.vaultId,
     number: "3",
     root: "ab".repeat(32),
@@ -203,6 +205,19 @@ test("pending allocations follow the round's claimed bitmap", () => {
   assert.throws(
     () => assertRoundMatchesManifest(round, { ...manifest, number: "4" }),
     /does not match/,
+  );
+  // A Merkle-sum round takes a version 3 manifest; a round version 1 published takes version 2.
+  assert.throws(
+    () => assertRoundMatchesManifest(round, { ...manifest, version: 2 }),
+    /does not match/,
+  );
+  assert.throws(
+    () => assertRoundMatchesManifest({ ...round, sumTree: false }, manifest),
+    /does not match/,
+  );
+  assertRoundMatchesManifest(
+    { ...round, sumTree: false },
+    { ...manifest, version: 2 },
   );
   assert.throws(
     () =>

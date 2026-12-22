@@ -13,6 +13,7 @@ import {
 } from "@interest-protocol/blast-core/deployment";
 import { requireU64 } from "@interest-protocol/blast-core/integers";
 import { deploymentObject } from "@interest-protocol/blast-core/ptb";
+import { REWARD_TREE_ENTRY_LENGTH } from "@interest-protocol/blast-core/rewards/tree";
 import type { CoreRole } from "@interest-protocol/blast-core/roles";
 import { coreRoleType } from "@interest-protocol/blast-core/roles";
 import type { SharedObjectIdentity } from "@interest-protocol/blast-core/sui";
@@ -79,7 +80,12 @@ type VaultInput = VaultTypes & { vault: SharedObjectIdentity };
 /** One `holder_rewards::Round<Meme, Quote>` shared object. */
 type RoundInput = VaultTypes & { round: SharedObjectIdentity };
 
-/** A `holder_rewards::claim` leaf: its index, payee, amounts and positional proof. */
+/**
+ * A `holder_rewards::claim` leaf: its index, payee, amounts and positional
+ * proof. The proof holds the 48-byte `reward_tree` entries beside the leaf's
+ * path, or the 32-byte siblings of a round vault version 1 published (one
+ * without a `holder_rewards::SumTreeKey` field).
+ */
 type RewardLeafInput = {
   index: bigint;
   beneficiary: string;
@@ -87,6 +93,29 @@ type RewardLeafInput = {
   quoteAmount: bigint;
   proof: readonly Uint8Array[];
 };
+
+/** The terms `holder_rewards::schedule_round` and `schedule_proven_round` share. */
+type RoundTermsInput = VaultInput & {
+  adminWitness: TransactionObjectInput;
+  number: bigint;
+  startCheckpoint: bigint;
+  endCheckpoint: bigint;
+  root: Uint8Array;
+  manifestDigest: Uint8Array;
+  leafCount: bigint;
+  memeAmount: bigint;
+  quoteAmount: bigint;
+  gasReserveAmount: bigint;
+  claimWindowDurationMs: bigint;
+  expectedTreasury: string;
+};
+
+/**
+ * The tree's last leaf, at index `leafCount - 1`, and its proof of 48-byte
+ * `reward_tree` entries: `schedule_proven_round` opens it to check the root's
+ * leaf count and totals.
+ */
+type LastRewardLeafInput = Omit<RewardLeafInput, "index">;
 
 /**
  * `blast_vault` calls the SDK may build, one per public function, in Move
@@ -215,9 +244,7 @@ export class VaultCalls {
     const beneficiary = normalizeSuiAddress(options.beneficiary);
     const memeAmount = requireU64("memeAmount", options.memeAmount);
     const quoteAmount = requireU64("quoteAmount", options.quoteAmount);
-    const proof = options.proof.map((sibling) =>
-      Array.from(requireDigest("proof sibling", sibling)),
-    );
+    const proof = requireProof(options.proof);
     return (tx) => {
       this.#call(tx, "holder_rewards", "claim", options, [
         this.#round(tx, options),
@@ -315,53 +342,53 @@ export class VaultCalls {
   }
 
   /**
-   * `holder_rewards::schedule_round` (`RewardsAdmin`): `root` and
-   * `manifestDigest` are 32 bytes; the contract checks the rest against the
-   * vault now and again at publication.
+   * `holder_rewards::schedule_round` (`RewardsAdmin`), vault version 1 only:
+   * from version 2 it always aborts (`unproven_round`); use
+   * `scheduleProvenRound`. `root` is a plain Merkle root (manifest version 2)
+   * and, like `manifestDigest`, 32 bytes; the contract checks the rest against
+   * the vault now and again at publication.
    */
-  scheduleRound(
-    options: VaultInput & {
-      adminWitness: TransactionObjectInput;
-      number: bigint;
-      startCheckpoint: bigint;
-      endCheckpoint: bigint;
-      root: Uint8Array;
-      manifestDigest: Uint8Array;
-      leafCount: bigint;
-      memeAmount: bigint;
-      quoteAmount: bigint;
-      gasReserveAmount: bigint;
-      claimWindowDurationMs: bigint;
-      expectedTreasury: string;
-    },
-  ): (tx: Transaction) => void {
-    const u64s = [
-      requireU64("number", options.number),
-      requireU64("startCheckpoint", options.startCheckpoint),
-      requireU64("endCheckpoint", options.endCheckpoint),
-    ];
-    const root = Array.from(requireDigest("root", options.root));
-    const manifestDigest = Array.from(
-      requireDigest("manifestDigest", options.manifestDigest),
-    );
-    const amounts = [
-      requireU64("leafCount", options.leafCount),
-      requireU64("memeAmount", options.memeAmount),
-      requireU64("quoteAmount", options.quoteAmount),
-      requireU64("gasReserveAmount", options.gasReserveAmount),
-      requireU64("claimWindowDurationMs", options.claimWindowDurationMs),
-    ];
-    const expectedTreasury = normalizeSuiAddress(options.expectedTreasury);
+  scheduleRound(options: RoundTermsInput): (tx: Transaction) => void {
+    const terms = roundTerms(options);
     return (tx) => {
       this.#call(tx, "holder_rewards", "schedule_round", options, [
         this.#vault(tx, options),
         tx.object(options.adminWitness),
         this.#packageVersion(tx),
-        ...u64s.map((value) => tx.pure.u64(value)),
-        tx.pure.vector("u8", root),
-        tx.pure.vector("u8", manifestDigest),
-        ...amounts.map((value) => tx.pure.u64(value)),
-        tx.pure.address(expectedTreasury),
+        ...terms(tx),
+        tx.object.clock(),
+      ]);
+    };
+  }
+
+  /**
+   * `holder_rewards::schedule_proven_round` (`RewardsAdmin`), vault version 2
+   * and later: `root` is a Merkle-sum root (manifest version 3). The contract
+   * opens `lastLeaf` and aborts (`round_mismatch`) unless the root commits
+   * exactly `leafCount` leaves adding up to `memeAmount` and `quoteAmount`.
+   */
+  scheduleProvenRound(
+    options: RoundTermsInput & { lastLeaf: LastRewardLeafInput },
+  ): (tx: Transaction) => void {
+    const terms = roundTerms(options);
+    const { lastLeaf } = options;
+    const beneficiary = normalizeSuiAddress(lastLeaf.beneficiary);
+    const memeAmount = requireU64("lastLeaf.memeAmount", lastLeaf.memeAmount);
+    const quoteAmount = requireU64(
+      "lastLeaf.quoteAmount",
+      lastLeaf.quoteAmount,
+    );
+    const proof = requireProof(lastLeaf.proof, REWARD_TREE_ENTRY_LENGTH);
+    return (tx) => {
+      this.#call(tx, "holder_rewards", "schedule_proven_round", options, [
+        this.#vault(tx, options),
+        tx.object(options.adminWitness),
+        this.#packageVersion(tx),
+        ...terms(tx),
+        tx.pure.address(beneficiary),
+        tx.pure.u64(memeAmount),
+        tx.pure.u64(quoteAmount),
+        tx.pure.vector("vector<u8>", proof),
         tx.object.clock(),
       ]);
     };
@@ -710,6 +737,7 @@ export class VaultTransactions {
     );
   }
 
+  /** Vault version 1 only; from version 2 use `scheduleProvenRound`. */
   scheduleRound(options: AsAdmin<VaultCalls["scheduleRound"]>): Transaction {
     return this.#asCoreAdmin("RewardsAdmin", options, (adminWitness) =>
       this.call.scheduleRound({ ...options, adminWitness }),
@@ -719,12 +747,33 @@ export class VaultTransactions {
   /**
    * Schedules a round and publishes it in one PTB. Valid only once the
    * vault's round delay has been lowered to zero; vaults start at two hours,
-   * and at any other delay the publish aborts.
+   * and at any other delay the publish aborts. Vault version 1 only.
    */
   scheduleAndPublishRound(
     options: AsAdmin<VaultCalls["scheduleRound"]>,
   ): Transaction {
     const tx = this.scheduleRound(options);
+    tx.add(this.call.publishRound(options));
+    return tx;
+  }
+
+  /** Schedules a Merkle-sum round with its last leaf's proof; vault version 2 and later. */
+  scheduleProvenRound(
+    options: AsAdmin<VaultCalls["scheduleProvenRound"]>,
+  ): Transaction {
+    return this.#asCoreAdmin("RewardsAdmin", options, (adminWitness) =>
+      this.call.scheduleProvenRound({ ...options, adminWitness }),
+    );
+  }
+
+  /**
+   * `scheduleAndPublishRound` for a Merkle-sum round: one PTB, valid only at
+   * a zero round delay. Vault version 2 and later.
+   */
+  scheduleAndPublishProvenRound(
+    options: AsAdmin<VaultCalls["scheduleProvenRound"]>,
+  ): Transaction {
+    const tx = this.scheduleProvenRound(options);
     tx.add(this.call.publishRound(options));
     return tx;
   }
@@ -851,10 +900,66 @@ type AsAdmin<Method extends (options: never) => unknown> = Omit<
   "adminWitness"
 > & { adminCapId: string };
 
-/** A 32-byte digest, root or proof sibling. */
+/** A 32-byte digest or root. */
 function requireDigest(name: string, bytes: Uint8Array): Uint8Array {
   if (bytes.length !== 32) throw new RangeError(`${name} must be 32 bytes`);
   return bytes;
+}
+
+/**
+ * A positional proof: every sibling 48 bytes (a Merkle-sum round) or every
+ * sibling 32 bytes (a round vault version 1 published), never a mix;
+ * `length` requires one of the two.
+ */
+function requireProof(
+  proof: readonly Uint8Array[],
+  length?: typeof REWARD_TREE_ENTRY_LENGTH,
+): number[][] {
+  const expected = length ?? proof[0]?.length ?? 32;
+  if (
+    (expected !== 32 && expected !== REWARD_TREE_ENTRY_LENGTH) ||
+    proof.some((sibling) => sibling.length !== expected)
+  ) {
+    throw new RangeError(
+      length === undefined
+        ? "proof siblings must all be 32 bytes or all be 48 bytes"
+        : `proof siblings must be ${length} bytes`,
+    );
+  }
+  return proof.map((sibling) => Array.from(sibling));
+}
+
+/**
+ * The pure arguments `schedule_round` and `schedule_proven_round` share, in
+ * Move order: number through `expected_treasury`.
+ */
+function roundTerms(
+  options: Omit<RoundTermsInput, keyof VaultInput | "adminWitness">,
+): (tx: Transaction) => TransactionArgument[] {
+  const u64s = [
+    requireU64("number", options.number),
+    requireU64("startCheckpoint", options.startCheckpoint),
+    requireU64("endCheckpoint", options.endCheckpoint),
+  ];
+  const root = Array.from(requireDigest("root", options.root));
+  const manifestDigest = Array.from(
+    requireDigest("manifestDigest", options.manifestDigest),
+  );
+  const amounts = [
+    requireU64("leafCount", options.leafCount),
+    requireU64("memeAmount", options.memeAmount),
+    requireU64("quoteAmount", options.quoteAmount),
+    requireU64("gasReserveAmount", options.gasReserveAmount),
+    requireU64("claimWindowDurationMs", options.claimWindowDurationMs),
+  ];
+  const expectedTreasury = normalizeSuiAddress(options.expectedTreasury);
+  return (tx) => [
+    ...u64s.map((value) => tx.pure.u64(value)),
+    tx.pure.vector("u8", root),
+    tx.pure.vector("u8", manifestDigest),
+    ...amounts.map((value) => tx.pure.u64(value)),
+    tx.pure.address(expectedTreasury),
+  ];
 }
 
 function single(call: (tx: Transaction) => void): Transaction {

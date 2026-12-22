@@ -106,6 +106,10 @@
       "types": "./dist/rewards/holders.d.ts",
       "default": "./dist/rewards/holders.js"
     },
+    "./rewards/tree": {
+      "types": "./dist/rewards/tree.d.ts",
+      "default": "./dist/rewards/tree.js"
+    },
     "./roles": {
       "types": "./dist/roles.d.ts",
       "default": "./dist/roles.js"
