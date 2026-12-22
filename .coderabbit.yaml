@@ -1,0 +1,15 @@
+# Manual reviews only. Follow the shared Blast policy in AGENTS.md.
+reviews:
+  auto_review:
+    enabled: false
+    auto_incremental_review: false
+  # Generated, and large.
+  path_filters:
+    - "!**/package-lock.json"
+  # Walkthrough sections we never act on. The findings themselves are unaffected.
+  sequence_diagrams: false
+  related_issues: false
+  related_prs: false
+  finishing_touches:
+    unit_tests:
+      enabled: false
