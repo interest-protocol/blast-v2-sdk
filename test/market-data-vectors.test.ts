@@ -219,6 +219,8 @@ test("runs every live_supply vector case", () => {
             currencySupply: BigInt(before.currency_supply!),
             pendingBurnTotal: BigInt(before.pending_burn_total!),
             balance0x0: BigInt(before.balance_0x0!),
+            // The shared cases carry no launch terms.
+            neverSold: 0n,
           };
     const after = applyLiveSupplyChange(state, liveSupplyChange(vector));
     assert.deepEqual(
@@ -295,11 +297,39 @@ test("fixed supply without sell-burn stays at one billion through graduation", (
   assert.equal(graduated.balance0x0, 0n);
 });
 
+test("graduation leaves the live supply as it was, burned or retained", () => {
+  // The curve holds 214 Meme at its target; sells burn 6.
+  const curve = [
+    { kind: "launch", terminalCurveMeme: 214_000_000n },
+    { kind: "sell_burn", pendingBurnDelta: 6_000_000n },
+  ] as const;
+  const opening = applyLiveSupplyChange(null, { kind: "intake", decimals: 6 });
+  const supply = opening.currencySupply;
+  const bonded = curve.reduce(applyLiveSupplyChange, opening);
+  assert.equal(liveSupply(bonded), supply - 220_000_000n);
+
+  // Launch v1 disposes of the unsold reserve too. Launch v2 keeps it.
+  for (const disposedMeme of [220_000_000n, 6_000_000n]) {
+    for (const supplyMode of ["fixed", "burn_only"] as const) {
+      const graduated = applyLiveSupplyChange(bonded, {
+        kind: "migration",
+        supplyMode,
+        disposedMeme,
+        totalSupplyAfter:
+          supplyMode === "fixed" ? supply : supply - disposedMeme,
+      });
+      assert.equal(liveSupply(graduated), liveSupply(bonded));
+      assert.equal(graduated.neverSold, 220_000_000n - disposedMeme);
+    }
+  }
+});
+
 test("rejects live-supply transitions a launch cannot produce", () => {
   const state = {
     currencySupply: 1_000n,
     pendingBurnTotal: 10n,
     balance0x0: 0n,
+    neverSold: 0n,
   };
   assert.throws(
     () =>

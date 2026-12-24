@@ -59,7 +59,9 @@ then recipients); `allocation.ts` mirrors it exactly.
 The virtual Quote reserve `V` is the creator's choice (`set_virtual_quote`),
 not a `LaunchConfig` value. Display prices, live supply, market cap, and
 progress use the formulas in `market-data.ts`, checked against blast-infra's
-pinned `market-data.json` vectors.
+pinned `market-data.json` vectors. The valuations above count the whole supply
+`S`. A market cap counts the live supply, which leaves out `R` from the launch
+on, because no one can ever buy it.
 
 With an opening round, settlement buys once with the whole pot at the curve's
 opening price, and `previewOpeningRoundDelivery` gives a bidder
