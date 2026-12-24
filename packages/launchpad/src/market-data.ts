@@ -77,11 +77,19 @@ export type LiveSupplyState = {
   /** Running total of `Sold.pending_burn` until migration disposes it. */
   pendingBurnTotal: bigint;
   balance0x0: bigint;
+  /**
+   * Meme the curve still holds at its target, which no one can ever buy: the
+   * launch's `terminalCurveMeme`. Zero before the launch, and once a migration
+   * disposed of the unsold reserve.
+   */
+  neverSold: bigint;
 };
 
 export type LiveSupplyChange =
   /** `launch_ticket::new` mints the whole supply once. */
   | { kind: "intake"; decimals: number }
+  /** `LaunchCreated`: the launch's terms fix what its curve can never sell. */
+  | { kind: "launch"; terminalCurveMeme: bigint }
   /** `Sold.pending_burn`: the sell's delta joins the pending burn. */
   | { kind: "sell_burn"; pendingBurnDelta: bigint }
   /**
@@ -99,11 +107,16 @@ export type LiveSupplyChange =
   | { kind: "user_burn"; currencySupplyAfter: bigint }
   | { kind: "transfer_to_0x0"; balance0x0Delta: bigint };
 
-/** `currency_supply - pending_burn_total - balance_0x0`, in Meme atoms. */
+/**
+ * `currency_supply - pending_burn_total - balance_0x0 - never_sold`, in Meme
+ * atoms: what someone holds or can still buy. Graduation leaves it, and with it
+ * the market cap, where the last trade left them, but for rounding. Chain facts
+ * alone cannot go below zero; `neverSold`, derived from the terms, stops there.
+ */
 export function liveSupply(state: LiveSupplyState): bigint {
-  const live = state.currencySupply - state.pendingBurnTotal - state.balance0x0;
-  if (live < 0n) throw new RangeError("live supply cannot be negative");
-  return live;
+  const left = state.currencySupply - state.pendingBurnTotal - state.balance0x0;
+  if (left < 0n) throw new RangeError("live supply cannot be negative");
+  return left > state.neverSold ? left - state.neverSold : 0n;
 }
 
 /** Applies one supply fact; `state` is null only before intake. */
@@ -116,12 +129,18 @@ export function applyLiveSupplyChange(
       currencySupply: memeAtomicSupply(change.decimals),
       pendingBurnTotal: 0n,
       balance0x0: 0n,
+      neverSold: 0n,
     };
   }
   if (state === null) {
     throw new RangeError("a supply change cannot come before intake");
   }
   switch (change.kind) {
+    case "launch":
+      return {
+        ...state,
+        neverSold: requireU64("terminalCurveMeme", change.terminalCurveMeme),
+      };
     case "sell_burn":
       return {
         ...state,
@@ -205,17 +224,16 @@ function applyMigration(
       `total supply after migration must be ${expected} in ${change.supplyMode} mode`,
     );
   }
-  return change.supplyMode === "fixed"
-    ? {
-        currencySupply: after,
-        pendingBurnTotal: 0n,
-        balance0x0: state.balance0x0 + disposed,
-      }
-    : {
-        currencySupply: after,
-        pendingBurnTotal: 0n,
-        balance0x0: state.balance0x0,
-      };
+  return {
+    currencySupply: after,
+    pendingBurnTotal: 0n,
+    balance0x0:
+      change.supplyMode === "fixed"
+        ? state.balance0x0 + disposed
+        : state.balance0x0,
+    // A disposal beyond the pending burn is a v1 launch's unsold reserve.
+    neverSold: disposed > state.pendingBurnTotal ? 0n : state.neverSold,
+  };
 }
 
 function requireAtoms(name: string, value: bigint): bigint {
